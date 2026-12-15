@@ -1,0 +1,711 @@
+'use strict';
+
+/**
+ * 时光流（Event Flow）CloudBase HTTP 云函数 `api`
+ * 运行环境：Nodejs18.15，监听 9000 端口（CloudBase HTTP 函数约定）。
+ *
+ * 约定：
+ * - 所有业务接口前缀 /api（网关路由 /api -> function:api），函数内同时兼容带/不带 /api 前缀。
+ * - 身份只取自 Authorization: Bearer <access_token>，本地用 /auth/v1/certs 公钥验签后取 sub 作为 uid。
+ * - 绝不信任请求体/查询参数里自报的 uid。
+ * - 不打印、不返回任何请求头、环境变量、token 或密钥。
+ */
+
+const http = require('http');
+const crypto = require('crypto');
+const tcb = require('@cloudbase/node-sdk');
+const jwt = require('jsonwebtoken');
+
+const ENV_ID = process.env.TCB_ENV || 'eventflow-d8gyq9t96eed07776';
+const AUTH_ORIGIN = `https://${ENV_ID}.api.tcloudbasegateway.com`;
+const PORT = Number(process.env.PORT || 9000);
+const MAX_BODY_BYTES = 256 * 1024;
+const INVITE_TTL_MS = 24 * 60 * 60 * 1000;
+const MAX_MEMBERS = 2;
+
+const app = tcb.init({
+  env: ENV_ID,
+  accessKey: process.env.CLOUDBASE_APIKEY,
+});
+const db = app.database();
+const _ = db.command;
+
+class ApiError extends Error {
+  constructor(status, code, message) {
+    super(message || code);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// JWT 验签（RS256，公钥来源 /auth/v1/certs，带 10 分钟缓存）
+// ---------------------------------------------------------------------------
+
+let jwksCache = { keys: new Map(), expiresAt: 0 };
+
+async function loadJwks(force) {
+  if (!force && Date.now() < jwksCache.expiresAt && jwksCache.keys.size > 0) {
+    return jwksCache.keys;
+  }
+  const res = await fetch(`${AUTH_ORIGIN}/auth/v1/certs`, {
+    headers: { accept: 'application/json' },
+  });
+  if (!res.ok) {
+    throw new ApiError(503, 'AUTH_UNAVAILABLE', '认证服务暂不可用');
+  }
+  const body = await res.json();
+  const keys = new Map();
+  for (const jwk of body.keys || []) {
+    if (jwk && jwk.kid && jwk.kty === 'RSA') {
+      try {
+        keys.set(jwk.kid, crypto.createPublicKey({ key: jwk, format: 'jwk' }));
+      } catch (_e) {
+        // 跳过无法解析的公钥
+      }
+    }
+  }
+  jwksCache = { keys, expiresAt: Date.now() + 10 * 60 * 1000 };
+  return keys;
+}
+
+async function requireUser(req) {
+  const header = req.headers.authorization || '';
+  const matched = /^Bearer\s+(.+)$/i.exec(header);
+  if (!matched) {
+    throw new ApiError(401, 'UNAUTHENTICATED', '请先登录');
+  }
+  const token = matched[1].trim();
+  const decoded = jwt.decode(token, { complete: true });
+  if (
+    !decoded ||
+    !decoded.header ||
+    decoded.header.alg !== 'RS256' ||
+    typeof decoded.header.kid !== 'string'
+  ) {
+    throw new ApiError(401, 'INVALID_TOKEN', '登录凭证无效');
+  }
+
+  let keys = await loadJwks(false);
+  let publicKey = keys.get(decoded.header.kid);
+  if (!publicKey) {
+    keys = await loadJwks(true);
+    publicKey = keys.get(decoded.header.kid);
+  }
+  if (!publicKey) {
+    throw new ApiError(401, 'INVALID_TOKEN', '登录凭证无效');
+  }
+
+  let payload;
+  try {
+    payload = jwt.verify(token, publicKey, { algorithms: ['RS256'] });
+  } catch (_e) {
+    throw new ApiError(401, 'INVALID_TOKEN', '登录凭证已失效，请重新登录');
+  }
+
+  if (payload.aud && typeof payload.aud === 'string' && payload.aud !== ENV_ID) {
+    throw new ApiError(401, 'INVALID_TOKEN', '登录凭证无效');
+  }
+  const uid = payload.sub;
+  if (!uid || typeof uid !== 'string' || uid === 'anon') {
+    throw new ApiError(401, 'INVALID_TOKEN', '登录凭证无效');
+  }
+  return {
+    uid,
+    email: typeof payload.email === 'string' ? payload.email : null,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 通用工具
+// ---------------------------------------------------------------------------
+
+function sendJson(res, status, body) {
+  const payload = JSON.stringify(body);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(payload),
+    'Cache-Control': 'no-store',
+  });
+  res.end(payload);
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    let raw = '';
+    let bytes = 0;
+    req.on('data', (chunk) => {
+      bytes += chunk.length;
+      if (bytes > MAX_BODY_BYTES) {
+        reject(new ApiError(413, 'PAYLOAD_TOO_LARGE', '请求体过大'));
+        req.destroy();
+        return;
+      }
+      raw += chunk;
+    });
+    req.on('end', () => {
+      if (!raw) {
+        resolve({});
+        return;
+      }
+      try {
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          reject(new ApiError(400, 'INVALID_BODY', '请求体必须是 JSON 对象'));
+          return;
+        }
+        resolve(parsed);
+      } catch (_e) {
+        reject(new ApiError(400, 'INVALID_JSON', '请求体不是合法 JSON'));
+      }
+    });
+    req.on('error', () => reject(new ApiError(400, 'REQUEST_ERROR', '请求读取失败')));
+  });
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function requireUuid(value, field) {
+  if (typeof value !== 'string' || !UUID_RE.test(value)) {
+    throw new ApiError(400, 'INVALID_ID', `${field} 必须是合法 UUID`);
+  }
+  return value.toLowerCase();
+}
+
+function requireText(value, field, maxLen) {
+  if (typeof value !== 'string') {
+    throw new ApiError(400, 'INVALID_FIELD', `${field} 不能为空`);
+  }
+  const text = value.trim();
+  if (!text) {
+    throw new ApiError(400, 'INVALID_FIELD', `${field} 不能为空`);
+  }
+  if (text.length > maxLen) {
+    throw new ApiError(400, 'INVALID_FIELD', `${field} 过长（最多 ${maxLen} 字）`);
+  }
+  return text;
+}
+
+function optionalText(value, field, maxLen) {
+  if (value === undefined || value === null) return '';
+  if (typeof value !== 'string') {
+    throw new ApiError(400, 'INVALID_FIELD', `${field} 格式错误`);
+  }
+  const text = value.trim();
+  if (text.length > maxLen) {
+    throw new ApiError(400, 'INVALID_FIELD', `${field} 过长（最多 ${maxLen} 字）`);
+  }
+  return text;
+}
+
+function requireDate(value, field) {
+  if (typeof value !== 'string' || !DATE_RE.test(value)) {
+    throw new ApiError(400, 'INVALID_FIELD', `${field} 必须是 YYYY-MM-DD`);
+  }
+  const [y, m, d] = value.split('-').map(Number);
+  const probe = new Date(Date.UTC(y, m - 1, d));
+  if (
+    probe.getUTCFullYear() !== y ||
+    probe.getUTCMonth() !== m - 1 ||
+    probe.getUTCDate() !== d
+  ) {
+    throw new ApiError(400, 'INVALID_FIELD', `${field} 不是有效日期`);
+  }
+  return value;
+}
+
+function optionalFileIds(value) {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) {
+    throw new ApiError(400, 'INVALID_FIELD', 'photoFileIds 必须是数组');
+  }
+  const ids = [];
+  for (const item of value) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (trimmed && trimmed.length <= 512 && !ids.includes(trimmed)) {
+      ids.push(trimmed);
+    }
+    if (ids.length >= 9) break;
+  }
+  return ids;
+}
+
+function hashInviteCode(code) {
+  return crypto.createHash('sha256').update(code).digest('hex');
+}
+
+function normalizeInviteCode(input) {
+  if (typeof input !== 'string') {
+    throw new ApiError(400, 'INVALID_INVITE', '请输入邀请码');
+  }
+  const normalized = input.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (normalized.length < 6 || normalized.length > 16) {
+    throw new ApiError(400, 'INVALID_INVITE', '邀请码格式不正确');
+  }
+  return normalized;
+}
+
+function generateInviteCode() {
+  // 去掉易混淆字符（0/O、1/I/L），32 字符集，8 位约 40 bit 熵
+  const alphabet = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+  const bytes = crypto.randomBytes(8);
+  let code = '';
+  for (let i = 0; i < 8; i += 1) {
+    code += alphabet[bytes[i] % alphabet.length];
+  }
+  return code;
+}
+
+async function findMembership(uid) {
+  const res = await db.collection('members').where({ uid }).limit(1).get();
+  return (res.data && res.data[0]) || null;
+}
+
+async function requireMembership(uid) {
+  const membership = await findMembership(uid);
+  if (!membership) {
+    throw new ApiError(403, 'NO_COUPLE', '还没有加入情侣空间');
+  }
+  return membership;
+}
+
+async function countMembers(coupleId) {
+  const res = await db
+    .collection('members')
+    .where({ coupleId })
+    .count();
+  return Number(res.total || 0);
+}
+
+async function getDocById(collection, id) {
+  const res = await db.collection(collection).doc(id).get();
+  return (res.data && res.data[0]) || null;
+}
+
+// ---------------------------------------------------------------------------
+// 业务处理
+// ---------------------------------------------------------------------------
+
+async function handleBootstrap(user) {
+  const membership = await findMembership(user.uid);
+  if (!membership) {
+    return { needCouple: true, user: { uid: user.uid } };
+  }
+  const couple = await getDocById('couples', membership.coupleId);
+  const membersRes = await db
+    .collection('members')
+    .where({ coupleId: membership.coupleId })
+    .limit(10)
+    .get();
+  return {
+    needCouple: false,
+    user: { uid: user.uid },
+    coupleId: membership.coupleId,
+    couple: couple
+      ? { _id: couple._id, ownerUid: couple.ownerUid, createdAt: couple.createdAt }
+      : null,
+    members: (membersRes.data || []).map((m) => ({
+      uid: m.uid,
+      joinedAt: m.joinedAt,
+    })),
+  };
+}
+
+async function handleCoupleCreate(user) {
+  const existing = await findMembership(user.uid);
+  if (existing) {
+    throw new ApiError(409, 'ALREADY_IN_COUPLE', '已经在一个情侣空间里了');
+  }
+  const now = Date.now();
+  let coupleId;
+  try {
+    const added = await db.collection('couples').add({
+      ownerUid: user.uid,
+      createdAt: now,
+    });
+    coupleId = added.id || (added.ids && added.ids[0]);
+  } catch (_e) {
+    throw new ApiError(500, 'CREATE_FAILED', '创建空间失败，请重试');
+  }
+  if (!coupleId) {
+    throw new ApiError(500, 'CREATE_FAILED', '创建空间失败，请重试');
+  }
+  try {
+    await db.collection('members').add({
+      coupleId,
+      uid: user.uid,
+      joinedAt: now,
+    });
+  } catch (_e) {
+    // members.uid 唯一索引冲突说明并发创建，回滚刚建的空间
+    await db.collection('couples').doc(coupleId).remove().catch(() => {});
+    throw new ApiError(409, 'ALREADY_IN_COUPLE', '已经在一个情侣空间里了');
+  }
+  return {
+    coupleId,
+    couple: { _id: coupleId, ownerUid: user.uid, createdAt: now },
+  };
+}
+
+async function handleInviteCreate(user) {
+  const membership = await requireMembership(user.uid);
+  const memberCount = await countMembers(membership.coupleId);
+  if (memberCount >= MAX_MEMBERS) {
+    throw new ApiError(409, 'COUPLE_FULL', '空间已有两人，不能再邀请');
+  }
+  const code = generateInviteCode();
+  const codeHash = hashInviteCode(code);
+  const now = Date.now();
+  const expiresAt = now + INVITE_TTL_MS;
+  await db.collection('invites').add({
+    coupleId: membership.coupleId,
+    codeHash,
+    createdBy: user.uid,
+    createdAt: now,
+    expiresAt,
+    usedAt: null,
+    usedBy: null,
+  });
+  return { code, expiresAt, ttlHours: 24 };
+}
+
+async function handleInviteRedeem(user, body) {
+  const code = normalizeInviteCode(body.code);
+  const codeHash = hashInviteCode(code);
+  const inviteRes = await db
+    .collection('invites')
+    .where({ codeHash })
+    .limit(1)
+    .get();
+  const invite = (inviteRes.data && inviteRes.data[0]) || null;
+  if (!invite) {
+    throw new ApiError(404, 'INVITE_NOT_FOUND', '邀请码无效');
+  }
+  if (invite.usedAt) {
+    throw new ApiError(409, 'INVITE_USED', '邀请码已被使用');
+  }
+  const now = Date.now();
+  if (Number(invite.expiresAt) <= now) {
+    throw new ApiError(410, 'INVITE_EXPIRED', '邀请码已过期，请让对方重新生成');
+  }
+  if (invite.createdBy === user.uid) {
+    throw new ApiError(400, 'SELF_INVITE', '不能使用自己生成的邀请码');
+  }
+
+  const mine = await findMembership(user.uid);
+  if (mine) {
+    if (mine.coupleId === invite.coupleId) {
+      return { coupleId: mine.coupleId, alreadyMember: true };
+    }
+    throw new ApiError(409, 'ALREADY_IN_COUPLE', '你已经在另一个情侣空间里了');
+  }
+
+  const memberCount = await countMembers(invite.coupleId);
+  if (memberCount >= MAX_MEMBERS) {
+    throw new ApiError(409, 'COUPLE_FULL', '对方空间已有两人');
+  }
+
+  // 先占用邀请码（条件更新防止并发重复核销）
+  let updatedCount = 0;
+  try {
+    const updateRes = await db
+      .collection('invites')
+      .where({ _id: invite._id, usedAt: _.eq(null) })
+      .update({ usedAt: now, usedBy: user.uid });
+    updatedCount = Number(updateRes.updated || 0);
+  } catch (_e) {
+    throw new ApiError(500, 'REDEEM_FAILED', '核销失败，请重试');
+  }
+  if (updatedCount === 0) {
+    throw new ApiError(409, 'INVITE_USED', '邀请码已被使用');
+  }
+
+  try {
+    await db.collection('members').add({
+      coupleId: invite.coupleId,
+      uid: user.uid,
+      joinedAt: now,
+    });
+  } catch (_e) {
+    // 正在加入另一个空间（members.uid 唯一索引冲突）：释放刚占用的邀请码
+    await db
+      .collection('invites')
+      .doc(invite._id)
+      .update({ usedAt: null, usedBy: null })
+      .catch(() => {});
+    throw new ApiError(409, 'ALREADY_IN_COUPLE', '你已经在另一个情侣空间里了');
+  }
+
+  return { coupleId: invite.coupleId, alreadyMember: false };
+}
+
+async function handleTimelineGet(user, url) {
+  const membership = await requireMembership(user.uid);
+  const sinceRaw = Number(url.searchParams.get('since') || 0);
+  const since = Number.isFinite(sinceRaw) && sinceRaw > 0 ? sinceRaw : 0;
+  const limitRaw = Number(url.searchParams.get('limit') || 100);
+  const limit = Math.min(Math.max(Number.isFinite(limitRaw) ? Math.floor(limitRaw) : 100, 1), 200);
+
+  const condition = { coupleId: membership.coupleId };
+  if (since > 0) {
+    condition.updatedAt = _.gt(since);
+  }
+  const res = await db
+    .collection('records')
+    .where(condition)
+    .orderBy('updatedAt', 'desc')
+    .limit(limit)
+    .get();
+
+  return {
+    coupleId: membership.coupleId,
+    records: res.data || [],
+    serverTime: Date.now(),
+  };
+}
+
+async function handleRecordUpsert(user, body) {
+  const membership = await requireMembership(user.uid);
+  const id = requireUuid(body.id, 'id');
+  const content = optionalText(body.content, 'content', 5000);
+  const mood = optionalText(body.mood, 'mood', 32);
+  const photoFileIds = optionalFileIds(body.photoFileIds);
+  if (!content && photoFileIds.length === 0) {
+    throw new ApiError(400, 'EMPTY_RECORD', '记录内容和照片不能同时为空');
+  }
+  const date = body.date === undefined || body.date === null || body.date === ''
+    ? new Date().toISOString().slice(0, 10)
+    : requireDate(body.date, 'date');
+  const now = Date.now();
+
+  const existing = await getDocById('records', id);
+  if (existing) {
+    if (existing.coupleId !== membership.coupleId) {
+      throw new ApiError(404, 'NOT_FOUND', '记录不存在');
+    }
+    if (existing.authorUid !== user.uid) {
+      throw new ApiError(403, 'FORBIDDEN', '只能修改自己的记录');
+    }
+    if (existing.deleted) {
+      throw new ApiError(409, 'RECORD_DELETED', '记录已删除');
+    }
+    const patch = { content, mood, date, photoFileIds, updatedAt: now };
+    await db.collection('records').doc(id).update(patch);
+    return { record: Object.assign({}, existing, patch) };
+  }
+
+  const record = {
+    coupleId: membership.coupleId,
+    authorUid: user.uid,
+    content,
+    mood,
+    date,
+    photoFileIds,
+    createdAt: now,
+    updatedAt: now,
+    deleted: false,
+    deletedAt: null,
+  };
+  await db.collection('records').doc(id).set(record);
+  return { record: Object.assign({ _id: id }, record) };
+}
+
+async function handleRecordDelete(user, body) {
+  const membership = await requireMembership(user.uid);
+  const id = requireUuid(body.id, 'id');
+  const existing = await getDocById('records', id);
+  if (!existing || existing.coupleId !== membership.coupleId) {
+    throw new ApiError(404, 'NOT_FOUND', '记录不存在');
+  }
+  if (existing.authorUid !== user.uid) {
+    throw new ApiError(403, 'FORBIDDEN', '只能删除自己的记录');
+  }
+  if (existing.deleted) {
+    return { id, deleted: true, alreadyDeleted: true };
+  }
+  const now = Date.now();
+  await db
+    .collection('records')
+    .doc(id)
+    .update({ deleted: true, deletedAt: now, updatedAt: now });
+  return { id, deleted: true, deletedAt: now };
+}
+
+async function handleAnniversariesGet(user) {
+  const membership = await requireMembership(user.uid);
+  const res = await db
+    .collection('anniversaries')
+    .where({ coupleId: membership.coupleId })
+    .orderBy('date', 'asc')
+    .limit(200)
+    .get();
+  return {
+    coupleId: membership.coupleId,
+    anniversaries: res.data || [],
+    serverTime: Date.now(),
+  };
+}
+
+async function handleAnniversaryUpsert(user, body) {
+  const membership = await requireMembership(user.uid);
+  const id = requireUuid(body.id, 'id');
+  const title = requireText(body.title, 'title', 100);
+  const date = requireDate(body.date, 'date');
+  const repeatYearly = body.repeatYearly === undefined ? false : Boolean(body.repeatYearly);
+  const now = Date.now();
+
+  const existing = await getDocById('anniversaries', id);
+  if (existing) {
+    if (existing.coupleId !== membership.coupleId) {
+      throw new ApiError(404, 'NOT_FOUND', '纪念日不存在');
+    }
+    if (existing.ownerUid !== user.uid) {
+      throw new ApiError(403, 'FORBIDDEN', '只能修改自己创建的纪念日');
+    }
+    if (existing.deleted) {
+      throw new ApiError(409, 'ANNIVERSARY_DELETED', '纪念日已删除');
+    }
+    const patch = { title, date, repeatYearly, updatedAt: now };
+    await db.collection('anniversaries').doc(id).update(patch);
+    return { anniversary: Object.assign({}, existing, patch) };
+  }
+
+  const doc = {
+    coupleId: membership.coupleId,
+    ownerUid: user.uid,
+    title,
+    date,
+    repeatYearly,
+    createdAt: now,
+    updatedAt: now,
+    deleted: false,
+  };
+  await db.collection('anniversaries').doc(id).set(doc);
+  return { anniversary: Object.assign({ _id: id }, doc) };
+}
+
+async function handleAnniversaryDelete(user, body) {
+  const membership = await requireMembership(user.uid);
+  const id = requireUuid(body.id, 'id');
+  const existing = await getDocById('anniversaries', id);
+  if (!existing || existing.coupleId !== membership.coupleId) {
+    throw new ApiError(404, 'NOT_FOUND', '纪念日不存在');
+  }
+  if (existing.ownerUid !== user.uid) {
+    throw new ApiError(403, 'FORBIDDEN', '只能删除自己创建的纪念日');
+  }
+  if (existing.deleted) {
+    return { id, deleted: true, alreadyDeleted: true };
+  }
+  const now = Date.now();
+  await db
+    .collection('anniversaries')
+    .doc(id)
+    .update({ deleted: true, deletedAt: now, updatedAt: now });
+  return { id, deleted: true, deletedAt: now };
+}
+
+// ---------------------------------------------------------------------------
+// 路由
+// ---------------------------------------------------------------------------
+
+const ROUTES = [
+  { method: 'POST', path: '/session/bootstrap', handler: ({ user }) => handleBootstrap(user) },
+  { method: 'POST', path: '/couple/create', handler: ({ user }) => handleCoupleCreate(user) },
+  { method: 'POST', path: '/invite/create', handler: ({ user }) => handleInviteCreate(user) },
+  { method: 'POST', path: '/invite/redeem', handler: ({ user, body }) => handleInviteRedeem(user, body) },
+  { method: 'GET', path: '/timeline', handler: ({ user, url }) => handleTimelineGet(user, url) },
+  { method: 'POST', path: '/records', handler: ({ user, body }) => handleRecordUpsert(user, body) },
+  { method: 'POST', path: '/records/delete', handler: ({ user, body }) => handleRecordDelete(user, body) },
+  { method: 'GET', path: '/anniversaries', handler: ({ user }) => handleAnniversariesGet(user) },
+  { method: 'POST', path: '/anniversaries', handler: ({ user, body }) => handleAnniversaryUpsert(user, body) },
+  { method: 'POST', path: '/anniversaries/delete', handler: ({ user, body }) => handleAnniversaryDelete(user, body) },
+];
+
+function normalizePath(rawPathname) {
+  let path = rawPathname || '/';
+  path = path.replace(/\/+$/, '') || '/';
+  if (path === '/api') return '/';
+  if (path.startsWith('/api/')) return path.slice(4);
+  return path;
+}
+
+const server = http.createServer(async (req, res) => {
+  const startedAt = Date.now();
+  let path = '/';
+  let status = 200;
+  let code = 'OK';
+  try {
+    const url = new URL(req.url || '/', 'http://127.0.0.1');
+    path = normalizePath(url.pathname);
+
+    if (req.method === 'OPTIONS') {
+      // 网关负责 CORS；若预检被转发到这里，直接 204
+      status = 204;
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
+    if (req.method === 'GET' && (path === '/' || path === '/health')) {
+      sendJson(res, 200, {
+        ok: true,
+        data: { service: 'eventflow-api', time: new Date().toISOString() },
+      });
+      return;
+    }
+
+    const route = ROUTES.find((r) => r.method === req.method && r.path === path);
+    if (!route) {
+      // 预留接口：M6 / M7 实现前明确返回 501，避免误以为已经可用
+      const pendingPaths = new Set([
+        '/photos/download-urls',
+        '/photos/upload',
+        '/export',
+      ]);
+      if (pendingPaths.has(path)) {
+        throw new ApiError(501, 'NOT_IMPLEMENTED', '该接口将在后续里程碑实现');
+      }
+      throw new ApiError(404, 'ROUTE_NOT_FOUND', '接口不存在');
+    }
+
+    const user = await requireUser(req);
+    const body = req.method === 'POST' ? await readJsonBody(req) : {};
+    const data = await route.handler({ req, res, url, user, body });
+    sendJson(res, 200, { ok: true, data });
+  } catch (err) {
+    if (err instanceof ApiError) {
+      status = err.status;
+      code = err.code;
+      if (!res.headersSent) {
+        sendJson(res, status, { ok: false, code: err.code, message: err.message });
+      }
+    } else {
+      status = 500;
+      code = 'INTERNAL_ERROR';
+      // 只记录错误摘要，不打印请求头、body、环境变量或 token
+      const summary = err && err.message ? String(err.message).slice(0, 300) : 'unknown';
+      console.error(`[api] internal error path=${path} message=${summary}`);
+      if (!res.headersSent) {
+        sendJson(res, status, {
+          ok: false,
+          code: 'INTERNAL_ERROR',
+          message: '服务器内部错误，请稍后重试',
+        });
+      }
+    }
+  } finally {
+    console.log(`[api] ${req.method} ${path} -> ${status} ${code} ${Date.now() - startedAt}ms`);
+  }
+});
+
+server.listen(PORT, '0.0.0.0', () => {
+  console.log(`[api] eventflow api listening on ${PORT}`);
+});
+
+process.on('unhandledRejection', (reason) => {
+  const summary = reason && reason.message ? String(reason.message).slice(0, 300) : 'unknown';
+  console.error(`[api] unhandledRejection message=${summary}`);
+});

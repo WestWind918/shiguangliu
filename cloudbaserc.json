@@ -1,0 +1,14 @@
+{
+  "$schema": "https://static.cloudbase.net/cli/cloudbaserc.schema.json",
+  "envId": "eventflow-d8gyq9t96eed07776",
+  "functionRoot": "cloudfunctions",
+  "functions": [
+    {
+      "name": "api",
+      "description": "时光流 HTTP API（JWT 验签 + NoSQL 数据读写）",
+      "runtime": "Nodejs18.15",
+      "timeout": 10,
+      "memorySize": 256
+    }
+  ]
+}

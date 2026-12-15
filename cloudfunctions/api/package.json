@@ -1,0 +1,11 @@
+{
+  "name": "eventflow-api",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Event Flow CloudBase HTTP cloud function",
+  "main": "index.js",
+  "dependencies": {
+    "@cloudbase/node-sdk": "^3.16.0",
+    "jsonwebtoken": "^9.0.2"
+  }
+}
