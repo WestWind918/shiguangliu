@@ -683,6 +683,23 @@ async function handleAnniversaryDelete(user, body) {
 /** 上传照片：客户端压缩后以 base64 JSON 提交，云函数管理员身份写私有云存储并登记归属。 */
 async function handlePhotoUpload(user, body) {
   const membership = await requireMembership(user.uid);
+  // 客户端可带 uploadId：网络超时重试同一张图时幂等返回，不产生重复文件/记录
+  let uploadId = null;
+  if (body.uploadId !== undefined && body.uploadId !== null && body.uploadId !== '') {
+    uploadId = requireUuid(body.uploadId, 'uploadId');
+    const existingPhoto = await getDocById('photos', uploadId);
+    if (existingPhoto) {
+      if (existingPhoto.coupleId !== membership.coupleId || existingPhoto.ownerUid !== user.uid) {
+        throw new ApiError(409, 'UPLOAD_CONFLICT', '上传标识冲突，请重试');
+      }
+      return {
+        fileId: existingPhoto.fileId,
+        contentType: existingPhoto.contentType,
+        size: existingPhoto.size,
+        createdAt: existingPhoto.createdAt,
+      };
+    }
+  }
   const rawInput = typeof body.base64 === 'string' ? body.base64.trim() : '';
   if (!rawInput) {
     throw new ApiError(400, 'EMPTY_PHOTO', '图片内容不能为空');
@@ -707,7 +724,7 @@ async function handlePhotoUpload(user, body) {
     throw new ApiError(400, 'INVALID_PHOTO', '仅支持 JPEG / PNG / WebP 图片');
   }
   const ext = PHOTO_TYPES[detected];
-  const cloudPath = `photos/${membership.coupleId}/${crypto.randomUUID()}.${ext}`;
+  const cloudPath = `photos/${membership.coupleId}/${uploadId || crypto.randomUUID()}.${ext}`;
   let uploaded;
   try {
     uploaded = await app.uploadFile({ cloudPath, fileContent: buf });
@@ -728,7 +745,11 @@ async function handlePhotoUpload(user, body) {
     createdAt: now,
   };
   try {
-    await db.collection('photos').add(photo);
+    if (uploadId) {
+      await db.collection('photos').doc(uploadId).set(photo);
+    } else {
+      await db.collection('photos').add(photo);
+    }
   } catch (_e) {
     await app.deleteFile({ fileList: [uploaded.fileID] }).catch(() => {});
     throw new ApiError(500, 'UPLOAD_FAILED', '照片上传失败，请重试');
