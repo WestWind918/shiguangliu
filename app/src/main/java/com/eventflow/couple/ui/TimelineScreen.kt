@@ -1,7 +1,13 @@
 package com.eventflow.couple.ui
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -41,13 +47,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.eventflow.couple.data.db.RecordEntity
 import com.eventflow.couple.data.db.RecordSyncState
 import com.eventflow.couple.data.db.SessionEntity
+import com.eventflow.couple.sync.parsePhotoIds
 import kotlinx.coroutines.flow.SharedFlow
 import java.time.Instant
 import java.time.ZoneId
@@ -63,6 +73,7 @@ fun TimelineScreen(
     records: List<RecordEntity>,
     state: TimelineUiState,
     pendingCount: Int,
+    photoUrls: Map<String, String>,
     events: SharedFlow<String>,
     onRefresh: () -> Unit,
     onRetryPending: () -> Unit,
@@ -70,10 +81,24 @@ fun TimelineScreen(
     onDraftChange: (String) -> Unit,
     onMoodSelect: (String) -> Unit,
     onSend: () -> Unit,
-    onLogout: () -> Unit
+    onLogout: () -> Unit,
+    onPickPhoto: (Uri) -> Unit,
+    onRemovePhoto: () -> Unit,
+    onPhotosNeeded: (List<String>) -> Unit
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     var showLogoutConfirm by remember { mutableStateOf(false) }
+    val photoPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) onPickPhoto(uri)
+    }
+    val recordPhotoIds = remember(records) {
+        records.flatMap { parsePhotoIds(it.photoFileIdsJson) }.distinct()
+    }
+    LaunchedEffect(recordPhotoIds, photoUrls) {
+        if (recordPhotoIds.isNotEmpty()) onPhotosNeeded(recordPhotoIds)
+    }
 
     LaunchedEffect(session.coupleId) {
         onRefresh()
@@ -198,13 +223,24 @@ fun TimelineScreen(
                             )
                         }
                         items(records, key = { it.id }) { record ->
-                            RecordCard(record = record, isMine = record.authorUid == session.uid)
+                            RecordCard(record = record, isMine = record.authorUid == session.uid, photoUrls = photoUrls)
                         }
                     }
                 }
             }
 
-            InputBar(state = state, onDraftChange = onDraftChange, onMoodSelect = onMoodSelect, onSend = onSend)
+            InputBar(
+                state = state,
+                onDraftChange = onDraftChange,
+                onMoodSelect = onMoodSelect,
+                onSend = onSend,
+                onPickPhotoClick = {
+                    photoPicker.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                },
+                onRemovePhoto = onRemovePhoto
+            )
         }
     }
 
@@ -249,7 +285,8 @@ private fun EmptyTimeline(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun RecordCard(record: RecordEntity, isMine: Boolean) {
+private fun RecordCard(record: RecordEntity, isMine: Boolean, photoUrls: Map<String, String>) {
+    val photoIds = remember(record.photoFileIdsJson) { parsePhotoIds(record.photoFileIdsJson) }
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
@@ -307,6 +344,40 @@ private fun RecordCard(record: RecordEntity, isMine: Boolean) {
                     color = MaterialTheme.colorScheme.onSurface
                 )
             }
+            if (photoIds.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    photoIds.forEach { fileId ->
+                        val url = photoUrls[fileId]
+                        if (url != null) {
+                            AsyncImage(
+                                model = url,
+                                contentDescription = "记录照片",
+                                modifier = Modifier
+                                    .size(150.dp)
+                                    .clip(RoundedCornerShape(14.dp)),
+                                contentScale = ContentScale.Crop
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(150.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             if (record.updatedAt > 0 || record.syncState != RecordSyncState.SYNCED) {
                 Spacer(Modifier.height(8.dp))
                 Row(
@@ -343,7 +414,9 @@ private fun InputBar(
     state: TimelineUiState,
     onDraftChange: (String) -> Unit,
     onMoodSelect: (String) -> Unit,
-    onSend: () -> Unit
+    onSend: () -> Unit,
+    onPickPhotoClick: () -> Unit,
+    onRemovePhoto: () -> Unit
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -355,21 +428,66 @@ private fun InputBar(
                 .padding(horizontal = 16.dp, vertical = 10.dp)
         ) {
             Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                MOODS.forEach { mood ->
-                    val selected = state.mood == mood
-                    FilterChip(
-                        selected = selected,
-                        onClick = { onMoodSelect(mood) },
-                        label = { Text(mood, style = MaterialTheme.typography.labelMedium) },
-                        shape = RoundedCornerShape(50),
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    MOODS.forEach { mood ->
+                        val selected = state.mood == mood
+                        FilterChip(
+                            selected = selected,
+                            onClick = { onMoodSelect(mood) },
+                            label = { Text(mood, style = MaterialTheme.typography.labelMedium) },
+                            shape = RoundedCornerShape(50),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
                         )
+                    }
+                }
+                TextButton(
+                    onClick = onPickPhotoClick,
+                    enabled = !state.attachingPhoto && !state.sending
+                ) {
+                    Text(
+                        text = if (state.attachingPhoto) "上传中…" else "＋照片",
+                        style = MaterialTheme.typography.labelMedium
                     )
+                }
+            }
+            if (state.attachedFileId != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    state.attachedPreviewUri?.let { uri ->
+                        AsyncImage(
+                            model = uri,
+                            contentDescription = "待发送照片",
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(10.dp)),
+                            contentScale = ContentScale.Crop
+                        )
+                        Spacer(Modifier.size(8.dp))
+                    }
+                    Text(
+                        text = "照片已添加，发送时一起记下",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = onRemovePhoto, enabled = !state.sending) {
+                        Text("移除", style = MaterialTheme.typography.labelMedium)
+                    }
                 }
             }
             Spacer(Modifier.height(6.dp))
@@ -386,7 +504,7 @@ private fun InputBar(
                 Spacer(Modifier.size(8.dp))
                 Button(
                     onClick = onSend,
-                    enabled = state.draft.isNotBlank() && !state.sending,
+                    enabled = (state.draft.isNotBlank() || state.attachedFileId != null) && !state.sending,
                     modifier = Modifier.height(54.dp),
                     shape = RoundedCornerShape(18.dp)
                 ) {

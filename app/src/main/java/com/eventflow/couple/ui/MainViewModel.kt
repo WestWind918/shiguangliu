@@ -1,16 +1,19 @@
 package com.eventflow.couple.ui
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.eventflow.couple.EventFlowApp
 import com.eventflow.couple.data.ApiException
+import com.eventflow.couple.data.ImageCompressor
 import com.eventflow.couple.data.toUserMessage
 import com.eventflow.couple.data.db.AnniversaryEntity
 import com.eventflow.couple.data.db.RecordEntity
 import com.eventflow.couple.data.db.RecordSyncState
 import com.eventflow.couple.data.db.SessionEntity
 import com.eventflow.couple.domain.AnniversaryMath
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -22,7 +25,9 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 sealed interface SessionState {
     data object Loading : SessionState
@@ -57,6 +62,9 @@ data class TimelineUiState(
     val offlineNotice: String? = null,
     val sending: Boolean = false,
     val retrying: Boolean = false,
+    val attachingPhoto: Boolean = false,
+    val attachedFileId: String? = null,
+    val attachedPreviewUri: String? = null,
     val draft: String = "",
     val mood: String = ""
 )
@@ -95,6 +103,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _timeline = MutableStateFlow(TimelineUiState())
     val timeline: StateFlow<TimelineUiState> = _timeline.asStateFlow()
 
+    /** 照片 fileId -> 限时下载链接（约 120 秒后过期，刷新/新记录时重新获取）。 */
+    private val _photoUrls = MutableStateFlow<Map<String, String>>(emptyMap())
+    val photoUrls: StateFlow<Map<String, String>> = _photoUrls.asStateFlow()
+
     private val _anniversary = MutableStateFlow(AnniversaryUiState())
     val anniversary: StateFlow<AnniversaryUiState> = _anniversary.asStateFlow()
 
@@ -113,6 +125,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _boot.value = BootUiState()
                     _pair.value = PairUiState()
                     _timeline.value = TimelineUiState()
+                    _photoUrls.value = emptyMap()
                     _anniversary.value = AnniversaryUiState()
                 }
             }
@@ -304,6 +317,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (retried.synced > 0) {
                     _events.tryEmit("已同步 ${retried.synced} 条草稿")
                 }
+                refreshPhotoUrlsAfterSync()
             } catch (e: Throwable) {
                 if (e is ApiException && e.httpStatus == 401) {
                     _timeline.value = _timeline.value.copy(refreshing = false)
@@ -330,28 +344,103 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun sendRecord() {
         val state = _timeline.value
         val content = state.draft.trim()
-        if (content.isEmpty() || state.sending) return
+        val photoId = state.attachedFileId
+        if ((content.isEmpty() && photoId == null) || state.sending) return
         viewModelScope.launch {
             _timeline.value = _timeline.value.copy(sending = true)
             try {
-                val record = repo.addRecord(content, state.mood)
+                val record = repo.addRecord(content, state.mood, listOfNotNull(photoId))
                 if (record.syncState == RecordSyncState.SYNCED) {
                     // 能在线写入说明网络已恢复，顺手清掉之前残留的“刷新失败”横幅
                     _timeline.value = _timeline.value.copy(
                         sending = false,
                         draft = "",
                         mood = "",
+                        attachedFileId = null,
+                        attachedPreviewUri = null,
                         offlineNotice = null
                     )
                     _events.tryEmit("已记下这一刻")
                 } else {
-                    _timeline.value = _timeline.value.copy(sending = false, draft = "", mood = "")
+                    _timeline.value = _timeline.value.copy(
+                        sending = false,
+                        draft = "",
+                        mood = "",
+                        attachedFileId = null,
+                        attachedPreviewUri = null
+                    )
                     _events.tryEmit("网络不可用，已存为待同步草稿")
                 }
             } catch (e: Throwable) {
                 _timeline.value = _timeline.value.copy(sending = false)
                 _events.tryEmit(e.toUserMessage())
             }
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 照片（M6）
+    // ---------------------------------------------------------------------
+
+    /** 选图后：压缩到 ≤1.9MB JPEG → 上传云存储拿 fileId；照片上传需在线。 */
+    fun attachPhoto(uri: Uri) {
+        if (_timeline.value.attachingPhoto || _timeline.value.sending) return
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            _timeline.value = _timeline.value.copy(attachingPhoto = true)
+            try {
+                val bytes = withContext(Dispatchers.IO) {
+                    ImageCompressor.compressToJpeg(app, uri)
+                }
+                val fileId = repo.uploadPhoto(bytes)
+                _timeline.value = _timeline.value.copy(
+                    attachingPhoto = false,
+                    attachedFileId = fileId,
+                    attachedPreviewUri = uri.toString()
+                )
+                _events.tryEmit("照片已上传")
+            } catch (e: Throwable) {
+                _timeline.value = _timeline.value.copy(attachingPhoto = false)
+                _events.tryEmit(e.toUserMessage())
+            }
+        }
+    }
+
+    fun removeAttachedPhoto() {
+        if (_timeline.value.attachingPhoto) return
+        _timeline.value = _timeline.value.copy(
+            attachedFileId = null,
+            attachedPreviewUri = null
+        )
+    }
+
+    /** UI 需要某批照片链接时调用；只请求本地缓存里没有的 fileId。 */
+    fun requestPhotoUrls(fileIds: List<String>) {
+        val missing = fileIds.filter { it.isNotBlank() && !_photoUrls.value.containsKey(it) }
+            .distinct()
+        if (missing.isEmpty()) return
+        viewModelScope.launch {
+            try {
+                val fetched = repo.photoDownloadUrls(missing)
+                if (fetched.isNotEmpty()) {
+                    _photoUrls.update { it + fetched }
+                }
+            } catch (_: Throwable) {
+                // 链接获取失败不打断时间线；刷新/重进页面会再试
+            }
+        }
+    }
+
+    /** 刷新或草稿同步成功后清掉旧链接（签名约 120 秒过期）并重取当前有效记录的照片链接。 */
+    private suspend fun refreshPhotoUrlsAfterSync() {
+        try {
+            _photoUrls.value = emptyMap()
+            val ids = repo.activePhotoFileIds()
+            if (ids.isNotEmpty()) {
+                _photoUrls.value = repo.photoDownloadUrls(ids)
+            }
+        } catch (_: Throwable) {
+            // 照片链接失败不影响文字时间线刷新
         }
     }
 

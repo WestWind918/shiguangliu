@@ -110,6 +110,7 @@ private fun AppRoot(vm: MainViewModel) {
             } else {
                 val anniversaries by vm.anniversaries.collectAsStateWithLifecycle()
                 val anniversary by vm.anniversary.collectAsStateWithLifecycle()
+                val photoUrls by vm.photoUrls.collectAsStateWithLifecycle()
                 val pendingCount = remember(records) {
                     records.count { it.syncState != com.eventflow.couple.data.db.RecordSyncState.SYNCED }
                 }
@@ -140,6 +141,7 @@ private fun AppRoot(vm: MainViewModel) {
                         records = records,
                         state = timeline,
                         pendingCount = pendingCount,
+                        photoUrls = photoUrls,
                         events = vm.events,
                         onRefresh = vm::refreshTimeline,
                         onRetryPending = vm::retryPendingRecords,
@@ -147,7 +149,10 @@ private fun AppRoot(vm: MainViewModel) {
                         onDraftChange = vm::updateDraft,
                         onMoodSelect = vm::selectMood,
                         onSend = vm::sendRecord,
-                        onLogout = vm::logout
+                        onLogout = vm::logout,
+                        onPickPhoto = vm::attachPhoto,
+                        onRemovePhoto = vm::removeAttachedPhoto,
+                        onPhotosNeeded = vm::requestPhotoUrls
                     )
                 }
             }

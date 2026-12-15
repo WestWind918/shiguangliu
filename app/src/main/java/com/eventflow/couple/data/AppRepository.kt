@@ -41,10 +41,17 @@ class AppRepository(
 
     suspend fun redeemInvite(code: String) = sync.redeemInvite(code)
 
-    suspend fun addRecord(content: String, mood: String): RecordEntity =
-        sync.addRecord(content, mood)
+    suspend fun addRecord(content: String, mood: String, photoFileIds: List<String>): RecordEntity =
+        sync.addRecord(content, mood, photoFileIds)
 
     suspend fun retryPendingRecords(): PendingSyncResult = sync.retryPending()
+
+    suspend fun uploadPhoto(jpegBytes: ByteArray): String = sync.uploadPhoto(jpegBytes)
+
+    suspend fun photoDownloadUrls(fileIds: List<String>): Map<String, String> =
+        sync.photoDownloadUrls(fileIds)
+
+    suspend fun activePhotoFileIds(): List<String> = sync.activePhotoFileIds()
 
     suspend fun addAnniversary(title: String, date: String, repeatYearly: Boolean): AnniversaryEntity =
         sync.addAnniversary(title, date, repeatYearly)

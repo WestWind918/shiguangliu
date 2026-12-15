@@ -1,5 +1,6 @@
 package com.eventflow.couple.sync
 
+import android.util.Base64
 import androidx.room.withTransaction
 import com.eventflow.couple.data.ApiClient
 import com.eventflow.couple.data.ApiException
@@ -10,6 +11,7 @@ import com.eventflow.couple.data.db.RecordEntity
 import com.eventflow.couple.data.db.RecordSyncState
 import com.eventflow.couple.data.db.SessionEntity
 import com.eventflow.couple.data.str
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.time.LocalDate
@@ -156,7 +158,11 @@ class SyncManager(
      * - 4xx（内容非法/无权限/登录过期等）：删除本地占位并抛出，草稿文字留在输入框。
      * 重试时沿用同一个 UUID，服务端按 id 幂等 upsert，不会产生重复记录。
      */
-    suspend fun addRecord(content: String, mood: String): RecordEntity {
+    suspend fun addRecord(
+        content: String,
+        mood: String,
+        photoFileIds: List<String> = emptyList()
+    ): RecordEntity {
         val session = dao.getSession()
             ?: throw ApiException(401, "UNAUTHENTICATED", "请先登录")
         val coupleId = session.coupleId
@@ -171,6 +177,7 @@ class SyncManager(
             content = content,
             mood = mood,
             date = date,
+            photoFileIdsJson = JSONArray(photoFileIds.take(9)).toString(),
             createdAt = now,
             updatedAt = now,
             syncState = RecordSyncState.PENDING
@@ -215,6 +222,11 @@ class SyncManager(
     }
 
     private suspend fun submitRecord(draft: RecordEntity): RecordEntity {
+        val photoIds = try {
+            JSONArray(draft.photoFileIdsJson)
+        } catch (_: Exception) {
+            JSONArray()
+        }
         val data = api.post(
             "/records",
             JSONObject()
@@ -222,10 +234,46 @@ class SyncManager(
                 .put("content", draft.content)
                 .put("mood", draft.mood)
                 .put("date", draft.date)
+                .put("photoFileIds", photoIds)
         )
         return data.optJSONObject("record")?.toRecordEntity()
             ?: throw IllegalStateException("服务端返回数据异常")
     }
+
+    /** 上传压缩后的照片（base64 JSON），返回云存储 fileId；仅在线可用。 */
+    suspend fun uploadPhoto(jpegBytes: ByteArray): String {
+        val data = api.post(
+            "/photos/upload",
+            JSONObject()
+                .put("contentType", "image/jpeg")
+                .put("base64", Base64.encodeToString(jpegBytes, Base64.NO_WRAP))
+        )
+        return data.str("fileId").ifEmpty {
+            throw IllegalStateException("照片上传失败")
+        }
+    }
+
+    /** 批量取当前空间照片的限时下载链接（fileId -> url）。 */
+    suspend fun photoDownloadUrls(fileIds: List<String>): Map<String, String> {
+        if (fileIds.isEmpty()) return emptyMap()
+        val data = api.post(
+            "/photos/download-urls",
+            JSONObject().put("fileIds", JSONArray(fileIds))
+        )
+        val array = data.optJSONArray("urls") ?: return emptyMap()
+        val result = LinkedHashMap<String, String>()
+        for (i in 0 until array.length()) {
+            val item = array.optJSONObject(i) ?: continue
+            val fileId = item.str("fileId")
+            val url = item.str("url")
+            if (fileId.isNotEmpty() && url.isNotEmpty()) result[fileId] = url
+        }
+        return result
+    }
+
+    /** 当前本地有效记录引用的全部照片 id（刷新时间线后重取新链接用）。 */
+    suspend fun activePhotoFileIds(): List<String> =
+        dao.getActiveRecords().flatMap { parsePhotoIds(it.photoFileIdsJson) }.distinct()
 
     /** 断网、超时、5xx 才进本地失败草稿队列；4xx 是请求本身被拒，不应排队。 */
     private fun isQueueable(e: Throwable): Boolean =
@@ -276,8 +324,22 @@ private fun JSONObject.toRecordEntity(): RecordEntity {
     )
 }
 
-private fun JSONObject.toAnniversaryEntity(): AnniversaryEntity = AnniversaryEntity(
-    id = str("_id").ifEmpty { str("id") },
+fun parsePhotoIds(json: String): List<String> {
+    if (json.isBlank()) return emptyList()
+    return try {
+        val array = JSONArray(json)
+        val ids = ArrayList<String>(array.length())
+        for (i in 0 until array.length()) {
+            val id = array.optString(i, "").trim()
+            if (id.isNotEmpty()) ids.add(id)
+        }
+        ids
+    } catch (_: Exception) {
+        emptyList()
+    }
+}
+
+private fun JSONObject.toAnniversaryEntity(): AnniversaryEntity = AnniversaryEntity(    id = str("_id").ifEmpty { str("id") },
     coupleId = str("coupleId"),
     ownerUid = str("ownerUid"),
     title = str("title"),

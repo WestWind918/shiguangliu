@@ -42,6 +42,9 @@ interface AppDao {
     @Query("DELETE FROM records WHERE id = :id")
     suspend fun deleteRecord(id: String)
 
+    @Query("SELECT * FROM records WHERE deleted = 0 ORDER BY updatedAt DESC LIMIT 300")
+    suspend fun getActiveRecords(): List<RecordEntity>
+
     @Query("DELETE FROM records WHERE coupleId != :coupleId")
     suspend fun deleteRecordsOutside(coupleId: String)
 
