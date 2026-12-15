@@ -42,14 +42,25 @@ class AuthApi(private val deviceIdProvider: () -> String) {
     }
 
     suspend fun verifyCode(verificationId: String, code: String): String = withContext(Dispatchers.IO) {
-        val json = post(
-            "/auth/v1/verification/verify",
-            JSONObject()
-                .put("verification_id", verificationId)
-                .put("verification_code", code)
-        )
+        val json = try {
+            post(
+                "/auth/v1/verification/verify",
+                JSONObject()
+                    .put("verification_id", verificationId)
+                    .put("verification_code", code)
+            )
+        } catch (e: ApiException) {
+            // 平台原始错误会带 %!(EXTRA string=rpc error: ...) 这类内部串，不能直接给用户看
+            val raw = e.message.lowercase()
+            if (raw.contains("verification code") || raw.contains("verification_code") ||
+                raw.contains("invalidargument") || raw.contains("expired")
+            ) {
+                throw ApiException(400, "INVALID_CODE", "验证码错误或已过期，请重新获取")
+            }
+            throw e
+        }
         json.str("verification_token").ifEmpty {
-            throw ApiException(400, "INVALID_CODE", "验证码验证失败，请重试")
+            throw ApiException(400, "INVALID_CODE", "验证码校验失败，请重新获取")
         }
     }
 

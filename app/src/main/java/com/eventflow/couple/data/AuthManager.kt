@@ -43,6 +43,8 @@ class AuthManager(
                 expiresAt = System.currentTimeMillis() + tokens.expiresInSeconds * 1000L
             )
         )
+        // 切换账号时先清掉上一个账号在本机的记录缓存，避免任何跨账号残留
+        dao.clearRecords()
         dao.upsertSession(
             SessionEntity(uid = tokens.sub, email = email, bootstrapped = false)
         )

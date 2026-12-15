@@ -80,6 +80,17 @@ fun PairScreen(
                 }
             }
 
+            // 错误提示放在顶部：键盘弹出时底部的卡片和文字会被挡住，
+            // 配对失败（邀请码无效/已使用/已过期/空间已满）必须一眼能看到。
+            state.error?.let { error ->
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = error,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+
             Spacer(Modifier.height(24.dp))
 
             if (session.coupleId == null) {
@@ -276,15 +287,6 @@ fun PairScreen(
                     "邀请码 24 小时内有效，只能使用一次。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            state.error?.let { error ->
-                Spacer(Modifier.height(14.dp))
-                Text(
-                    text = error,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error
                 )
             }
 
