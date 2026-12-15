@@ -1,0 +1,38 @@
+package com.eventflow.couple.data.db
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface AppDao {
+
+    @Query("SELECT * FROM session WHERE id = 1")
+    fun observeSession(): Flow<SessionEntity?>
+
+    @Query("SELECT * FROM session WHERE id = 1")
+    suspend fun getSession(): SessionEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSession(session: SessionEntity)
+
+    @Query("DELETE FROM session")
+    suspend fun clearSession()
+
+    @Query("SELECT * FROM records WHERE deleted = 0 ORDER BY updatedAt DESC LIMIT 300")
+    fun observeRecords(): Flow<List<RecordEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertRecords(records: List<RecordEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertRecord(record: RecordEntity)
+
+    @Query("DELETE FROM records")
+    suspend fun clearRecords()
+
+    @Query("DELETE FROM records WHERE coupleId != :coupleId")
+    suspend fun deleteRecordsOutside(coupleId: String)
+}

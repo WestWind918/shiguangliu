@@ -1,0 +1,42 @@
+package com.eventflow.couple.data.db
+
+import androidx.room.ColumnInfo
+import androidx.room.Entity
+import androidx.room.PrimaryKey
+
+/**
+ * 当前登录用户 + 情侣空间状态（单行，id 固定为 1）。
+ * 业务数据一律以 Room 为准，UI 只观察这里。
+ */
+@Entity(tableName = "session")
+data class SessionEntity(
+    @PrimaryKey val id: Int = 1,
+    val uid: String,
+    val email: String,
+    val coupleId: String? = null,
+    val ownerUid: String? = null,
+    /** 逗号分隔的成员 uid 列表（最多 2 个） */
+    val memberUids: String = "",
+    /** 是否已经成功拉取过 bootstrap */
+    val bootstrapped: Boolean = false
+)
+
+/**
+ * 时间线记录。服务端为真相；本地缓存用于离线查看和 UI 观察。
+ * syncState 预留：SYNCED / PENDING / FAILED（M5 失败草稿用）。
+ */
+@Entity(tableName = "records")
+data class RecordEntity(
+    @PrimaryKey val id: String,
+    val coupleId: String,
+    val authorUid: String,
+    val content: String,
+    val mood: String,
+    val date: String,
+    @ColumnInfo(name = "photo_file_ids") val photoFileIdsJson: String = "[]",
+    val createdAt: Long,
+    val updatedAt: Long,
+    val deleted: Boolean = false,
+    val deletedAt: Long? = null,
+    val syncState: String = "SYNCED"
+)

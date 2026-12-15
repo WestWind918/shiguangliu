@@ -1,0 +1,43 @@
+package com.eventflow.couple.data
+
+import com.eventflow.couple.data.db.AppDatabase
+import com.eventflow.couple.data.db.RecordEntity
+import com.eventflow.couple.data.db.SessionEntity
+import com.eventflow.couple.sync.InviteInfo
+import com.eventflow.couple.sync.SyncManager
+import kotlinx.coroutines.flow.Flow
+
+/**
+ * UI 层唯一数据入口：读走 Room Flow，写/同步委托给 AuthManager / SyncManager。
+ * ViewModel 不直接碰网络或 DAO。
+ */
+class AppRepository(
+    db: AppDatabase,
+    private val auth: AuthManager,
+    private val sync: SyncManager
+) {
+    private val dao = db.dao()
+
+    val session: Flow<SessionEntity?> = dao.observeSession()
+    val records: Flow<List<RecordEntity>> = dao.observeRecords()
+
+    suspend fun sendEmailCode(email: String): String = auth.sendEmailCode(email)
+
+    suspend fun login(email: String, verificationId: String, code: String) =
+        auth.verifyAndLogin(email, verificationId, code)
+
+    suspend fun logout() = auth.logout()
+
+    suspend fun refreshAll(): Boolean = sync.refreshAll()
+
+    suspend fun refreshTimeline() = sync.refreshTimeline()
+
+    suspend fun createCouple(): String = sync.createCouple()
+
+    suspend fun createInvite(): InviteInfo = sync.createInvite()
+
+    suspend fun redeemInvite(code: String) = sync.redeemInvite(code)
+
+    suspend fun addRecord(content: String, mood: String): RecordEntity =
+        sync.addRecord(content, mood)
+}
