@@ -46,6 +46,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.eventflow.couple.data.db.RecordEntity
+import com.eventflow.couple.data.db.RecordSyncState
 import com.eventflow.couple.data.db.SessionEntity
 import kotlinx.coroutines.flow.SharedFlow
 import java.time.Instant
@@ -61,8 +62,10 @@ fun TimelineScreen(
     session: SessionEntity,
     records: List<RecordEntity>,
     state: TimelineUiState,
+    pendingCount: Int,
     events: SharedFlow<String>,
     onRefresh: () -> Unit,
+    onRetryPending: () -> Unit,
     onOpenAnniversaries: () -> Unit,
     onDraftChange: (String) -> Unit,
     onMoodSelect: (String) -> Unit,
@@ -139,6 +142,33 @@ fun TimelineScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onErrorContainer
                     )
+                }
+            }
+
+            if (pendingCount > 0) {
+                Surface(color = MaterialTheme.colorScheme.secondaryContainer) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 20.dp, end = 8.dp, top = 2.dp, bottom = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "有 $pendingCount 条记录待同步",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        TextButton(
+                            onClick = onRetryPending,
+                            enabled = !state.retrying
+                        ) {
+                            Text(
+                                text = if (state.retrying) "同步中…" else "重试",
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                    }
                 }
             }
 
@@ -277,13 +307,32 @@ private fun RecordCard(record: RecordEntity, isMine: Boolean) {
                     color = MaterialTheme.colorScheme.onSurface
                 )
             }
-            if (record.updatedAt > 0) {
+            if (record.updatedAt > 0 || record.syncState != RecordSyncState.SYNCED) {
                 Spacer(Modifier.height(8.dp))
-                Text(
-                    text = formatTime(record.updatedAt),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.outline
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (record.updatedAt > 0) formatTime(record.updatedAt) else "",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.outline
+                    )
+                    if (record.syncState != RecordSyncState.SYNCED) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = RoundedCornerShape(50)
+                        ) {
+                            Text(
+                                text = if (record.syncState == RecordSyncState.PENDING) "同步中" else "待同步",
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
+                    }
+                }
             }
         }
     }

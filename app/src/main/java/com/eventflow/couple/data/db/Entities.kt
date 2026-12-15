@@ -38,8 +38,16 @@ data class RecordEntity(
     val updatedAt: Long,
     val deleted: Boolean = false,
     val deletedAt: Long? = null,
-    val syncState: String = "SYNCED"
+    /** SYNCED：已上云；PENDING：正在提交；FAILED：网络失败存为草稿待重试 */
+    val syncState: String = RecordSyncState.SYNCED
 )
+
+/** 记录同步状态取值（与服务端无关，仅客户端草稿队列使用）。 */
+object RecordSyncState {
+    const val SYNCED = "SYNCED"
+    const val PENDING = "PENDING"
+    const val FAILED = "FAILED"
+}
 
 /**
  * 纪念日（软删除；仅 deleted = 0 展示）。

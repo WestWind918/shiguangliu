@@ -5,6 +5,7 @@ import com.eventflow.couple.data.db.AppDatabase
 import com.eventflow.couple.data.db.RecordEntity
 import com.eventflow.couple.data.db.SessionEntity
 import com.eventflow.couple.sync.InviteInfo
+import com.eventflow.couple.sync.PendingSyncResult
 import com.eventflow.couple.sync.SyncManager
 import kotlinx.coroutines.flow.Flow
 
@@ -42,6 +43,8 @@ class AppRepository(
 
     suspend fun addRecord(content: String, mood: String): RecordEntity =
         sync.addRecord(content, mood)
+
+    suspend fun retryPendingRecords(): PendingSyncResult = sync.retryPending()
 
     suspend fun addAnniversary(title: String, date: String, repeatYearly: Boolean): AnniversaryEntity =
         sync.addAnniversary(title, date, repeatYearly)

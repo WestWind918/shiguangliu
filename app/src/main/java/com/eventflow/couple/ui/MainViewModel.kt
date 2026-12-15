@@ -8,6 +8,7 @@ import com.eventflow.couple.data.ApiException
 import com.eventflow.couple.data.toUserMessage
 import com.eventflow.couple.data.db.AnniversaryEntity
 import com.eventflow.couple.data.db.RecordEntity
+import com.eventflow.couple.data.db.RecordSyncState
 import com.eventflow.couple.data.db.SessionEntity
 import com.eventflow.couple.domain.AnniversaryMath
 import kotlinx.coroutines.Job
@@ -55,6 +56,7 @@ data class TimelineUiState(
     val refreshing: Boolean = false,
     val offlineNotice: String? = null,
     val sending: Boolean = false,
+    val retrying: Boolean = false,
     val draft: String = "",
     val mood: String = ""
 )
@@ -201,6 +203,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _boot.value = BootUiState(booting = true, error = null)
             try {
                 repo.refreshAll()
+                // 启动时若上次进程中断留下未同步草稿，联网后静默按原 UUID 重试
+                repo.retryPendingRecords()
                 _boot.value = BootUiState(booting = false, error = null)
             } catch (e: Throwable) {
                 if (e is ApiException && e.httpStatus == 401) {
@@ -294,7 +298,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _timeline.value = _timeline.value.copy(refreshing = true, offlineNotice = null)
             try {
                 repo.refreshAll()
+                // 联网刷新成功后顺手把之前失败的草稿按原 UUID 重试（幂等，不产生重复）
+                val retried = repo.retryPendingRecords()
                 _timeline.value = _timeline.value.copy(refreshing = false, offlineNotice = null)
+                if (retried.synced > 0) {
+                    _events.tryEmit("已同步 ${retried.synced} 条草稿")
+                }
             } catch (e: Throwable) {
                 if (e is ApiException && e.httpStatus == 401) {
                     _timeline.value = _timeline.value.copy(refreshing = false)
@@ -325,11 +334,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _timeline.value = _timeline.value.copy(sending = true)
             try {
-                repo.addRecord(content, state.mood)
-                _timeline.value = _timeline.value.copy(sending = false, draft = "", mood = "")
-                _events.tryEmit("已记下这一刻")
+                val record = repo.addRecord(content, state.mood)
+                if (record.syncState == RecordSyncState.SYNCED) {
+                    // 能在线写入说明网络已恢复，顺手清掉之前残留的“刷新失败”横幅
+                    _timeline.value = _timeline.value.copy(
+                        sending = false,
+                        draft = "",
+                        mood = "",
+                        offlineNotice = null
+                    )
+                    _events.tryEmit("已记下这一刻")
+                } else {
+                    _timeline.value = _timeline.value.copy(sending = false, draft = "", mood = "")
+                    _events.tryEmit("网络不可用，已存为待同步草稿")
+                }
             } catch (e: Throwable) {
                 _timeline.value = _timeline.value.copy(sending = false)
+                _events.tryEmit(e.toUserMessage())
+            }
+        }
+    }
+
+    /** 手动重试本地失败草稿（M5）。 */
+    fun retryPendingRecords() {
+        if (_timeline.value.retrying) return
+        viewModelScope.launch {
+            _timeline.value = _timeline.value.copy(retrying = true)
+            try {
+                val result = repo.retryPendingRecords()
+                _timeline.value = _timeline.value.copy(
+                    retrying = false,
+                    // 全部同步成功说明网络已恢复，清掉之前的离线刷新失败提示
+                    offlineNotice = if (result.remaining == 0) null else _timeline.value.offlineNotice
+                )
+                when {
+                    result.remaining > 0 ->
+                        _events.tryEmit("还有 ${result.remaining} 条未同步，请检查网络后重试")
+                    result.synced > 0 ->
+                        _events.tryEmit("已同步 ${result.synced} 条草稿")
+                    else ->
+                        _events.tryEmit("没有需要同步的草稿")
+                }
+            } catch (e: Throwable) {
+                _timeline.value = _timeline.value.copy(retrying = false)
                 _events.tryEmit(e.toUserMessage())
             }
         }

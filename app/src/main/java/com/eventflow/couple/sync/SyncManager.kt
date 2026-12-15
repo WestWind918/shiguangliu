@@ -2,17 +2,23 @@ package com.eventflow.couple.sync
 
 import androidx.room.withTransaction
 import com.eventflow.couple.data.ApiClient
+import com.eventflow.couple.data.ApiException
 import com.eventflow.couple.data.AuthManager
 import com.eventflow.couple.data.db.AnniversaryEntity
 import com.eventflow.couple.data.db.AppDatabase
 import com.eventflow.couple.data.db.RecordEntity
+import com.eventflow.couple.data.db.RecordSyncState
 import com.eventflow.couple.data.db.SessionEntity
 import com.eventflow.couple.data.str
 import org.json.JSONObject
+import java.io.IOException
 import java.time.LocalDate
 import java.util.UUID
 
 data class InviteInfo(val code: String, val expiresAt: Long)
+
+/** 重试结果：本轮成功同步的草稿数 / 仍留在本地的草稿数。 */
+data class PendingSyncResult(val synced: Int, val remaining: Int)
 
 /**
  * 同步层：唯一允许发业务 HTTP 请求的地方。
@@ -69,7 +75,8 @@ class SyncManager(
             }
         }
         db.withTransaction {
-            dao.clearRecords()
+            // 只替换已上云的记录，本地还没同步的草稿必须保留（M5 离线草稿）
+            dao.deleteSyncedRecords()
             if (records.isNotEmpty()) dao.upsertRecords(records)
         }
         updateSession { it.copy(coupleId = coupleId, bootstrapped = true) }
@@ -142,22 +149,87 @@ class SyncManager(
         }
     }
 
+    /**
+     * 写一条记录：先落本地 Room（PENDING，客户端 UUID），再提交服务端。
+     * - 成功：以服务端返回覆盖本地为 SYNCED；
+     * - 断网/超时/5xx：本地保留为 FAILED 失败草稿，返回该草稿（调用方据此提示，不丢内容）；
+     * - 4xx（内容非法/无权限/登录过期等）：删除本地占位并抛出，草稿文字留在输入框。
+     * 重试时沿用同一个 UUID，服务端按 id 幂等 upsert，不会产生重复记录。
+     */
     suspend fun addRecord(content: String, mood: String): RecordEntity {
+        val session = dao.getSession()
+            ?: throw ApiException(401, "UNAUTHENTICATED", "请先登录")
+        val coupleId = session.coupleId
+            ?: throw ApiException(403, "NO_COUPLE", "还没有加入情侣空间")
         val id = UUID.randomUUID().toString()
         val date = LocalDate.now().toString()
+        val now = System.currentTimeMillis()
+        val draft = RecordEntity(
+            id = id,
+            coupleId = coupleId,
+            authorUid = session.uid,
+            content = content,
+            mood = mood,
+            date = date,
+            createdAt = now,
+            updatedAt = now,
+            syncState = RecordSyncState.PENDING
+        )
+        dao.upsertRecord(draft)
+        return try {
+            val server = submitRecord(draft)
+            dao.upsertRecord(server)
+            server
+        } catch (e: Throwable) {
+            if (isQueueable(e)) {
+                val failed = draft.copy(syncState = RecordSyncState.FAILED)
+                dao.upsertRecord(failed)
+                failed
+            } else {
+                dao.deleteRecord(id)
+                throw e
+            }
+        }
+    }
+
+    /**
+     * 手动重试本地未同步草稿（M5）：逐条按原 UUID 提交。
+     * 网络类失败立即停止本轮（后续大概率同样失败）；非网络类错误（如服务端 4xx）保留草稿继续下一条。
+     */
+    suspend fun retryPending(): PendingSyncResult {
+        val drafts = dao.getUnsyncedRecords()
+        if (drafts.isEmpty()) return PendingSyncResult(0, 0)
+        var synced = 0
+        for (draft in drafts) {
+            try {
+                val server = submitRecord(draft)
+                dao.upsertRecord(server)
+                synced += 1
+            } catch (e: Throwable) {
+                dao.upsertRecord(draft.copy(syncState = RecordSyncState.FAILED))
+                if (isQueueable(e)) break
+            }
+        }
+        val remaining = dao.getUnsyncedRecords().size
+        return PendingSyncResult(synced = synced, remaining = remaining)
+    }
+
+    private suspend fun submitRecord(draft: RecordEntity): RecordEntity {
         val data = api.post(
             "/records",
             JSONObject()
-                .put("id", id)
-                .put("content", content)
-                .put("mood", mood)
-                .put("date", date)
+                .put("id", draft.id)
+                .put("content", draft.content)
+                .put("mood", draft.mood)
+                .put("date", draft.date)
         )
-        val record = data.optJSONObject("record")?.toRecordEntity()
+        return data.optJSONObject("record")?.toRecordEntity()
             ?: throw IllegalStateException("服务端返回数据异常")
-        dao.upsertRecord(record)
-        return record
     }
+
+    /** 断网、超时、5xx 才进本地失败草稿队列；4xx 是请求本身被拒，不应排队。 */
+    private fun isQueueable(e: Throwable): Boolean =
+        e is IOException || (e is ApiException && e.httpStatus >= 500)
 
     suspend fun addAnniversary(title: String, date: String, repeatYearly: Boolean): AnniversaryEntity {
         val id = UUID.randomUUID().toString()
@@ -200,7 +272,7 @@ private fun JSONObject.toRecordEntity(): RecordEntity {
         updatedAt = optLong("updatedAt", 0L),
         deleted = optBoolean("deleted", false),
         deletedAt = if (isNull("deletedAt")) null else optLong("deletedAt", 0L),
-        syncState = "SYNCED"
+        syncState = RecordSyncState.SYNCED
     )
 }
 

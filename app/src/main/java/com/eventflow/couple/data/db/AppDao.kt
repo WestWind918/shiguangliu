@@ -33,6 +33,15 @@ interface AppDao {
     @Query("DELETE FROM records")
     suspend fun clearRecords()
 
+    @Query("DELETE FROM records WHERE syncState = 'SYNCED'")
+    suspend fun deleteSyncedRecords()
+
+    @Query("SELECT * FROM records WHERE syncState != 'SYNCED' AND deleted = 0 ORDER BY createdAt ASC")
+    suspend fun getUnsyncedRecords(): List<RecordEntity>
+
+    @Query("DELETE FROM records WHERE id = :id")
+    suspend fun deleteRecord(id: String)
+
     @Query("DELETE FROM records WHERE coupleId != :coupleId")
     suspend fun deleteRecordsOutside(coupleId: String)
 

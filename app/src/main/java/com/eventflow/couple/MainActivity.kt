@@ -110,6 +110,9 @@ private fun AppRoot(vm: MainViewModel) {
             } else {
                 val anniversaries by vm.anniversaries.collectAsStateWithLifecycle()
                 val anniversary by vm.anniversary.collectAsStateWithLifecycle()
+                val pendingCount = remember(records) {
+                    records.count { it.syncState != com.eventflow.couple.data.db.RecordSyncState.SYNCED }
+                }
                 var showAnniversaries by rememberSaveable { mutableStateOf(false) }
 
                 LaunchedEffect(session.uid) { showAnniversaries = false }
@@ -136,8 +139,10 @@ private fun AppRoot(vm: MainViewModel) {
                         session = session,
                         records = records,
                         state = timeline,
+                        pendingCount = pendingCount,
                         events = vm.events,
                         onRefresh = vm::refreshTimeline,
+                        onRetryPending = vm::retryPendingRecords,
                         onOpenAnniversaries = { showAnniversaries = true },
                         onDraftChange = vm::updateDraft,
                         onMoodSelect = vm::selectMood,
