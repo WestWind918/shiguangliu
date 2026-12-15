@@ -77,6 +77,7 @@ fun TimelineScreen(
     events: SharedFlow<String>,
     onRefresh: () -> Unit,
     onRetryPending: () -> Unit,
+    onExport: () -> Unit,
     onOpenAnniversaries: () -> Unit,
     onDraftChange: (String) -> Unit,
     onMoodSelect: (String) -> Unit,
@@ -209,19 +210,36 @@ fun TimelineScreen(
                     contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 18.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    item(key = "header") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "共 ${records.size} 条记录 · 下拉可刷新",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            TextButton(
+                                onClick = onExport,
+                                enabled = !state.exporting,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                            ) {
+                                Text(
+                                    text = if (state.exporting) "导出中…" else "导出",
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+                        }
+                    }
                     if (records.isEmpty()) {
                         item(key = "empty") {
                             EmptyTimeline(Modifier.fillParentMaxSize())
                         }
                     } else {
-                        item(key = "header") {
-                            Text(
-                                text = "共 ${records.size} 条记录 · 下拉可刷新",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(bottom = 2.dp)
-                            )
-                        }
                         items(records, key = { it.id }) { record ->
                             RecordCard(record = record, isMine = record.authorUid == session.uid, photoUrls = photoUrls)
                         }

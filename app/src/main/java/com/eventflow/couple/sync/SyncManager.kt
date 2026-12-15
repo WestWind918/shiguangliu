@@ -285,6 +285,9 @@ class SyncManager(
         return result
     }
 
+    /** M7 导出快照：当前情侣空间完整数据 + 照片元数据（含软删除墓碑）。 */
+    suspend fun exportSnapshot(): JSONObject = api.get("/export")
+
     /** 当前本地有效记录引用的全部照片 id（刷新时间线后重取新链接用）。 */
     suspend fun activePhotoFileIds(): List<String> =
         dao.getActiveRecords().flatMap { parsePhotoIds(it.photoFileIdsJson) }.distinct()

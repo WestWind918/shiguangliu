@@ -4,6 +4,8 @@ import com.eventflow.couple.data.db.AnniversaryEntity
 import com.eventflow.couple.data.db.AppDatabase
 import com.eventflow.couple.data.db.RecordEntity
 import com.eventflow.couple.data.db.SessionEntity
+import com.eventflow.couple.sync.ExportManager
+import com.eventflow.couple.sync.ExportResult
 import com.eventflow.couple.sync.InviteInfo
 import com.eventflow.couple.sync.PendingSyncResult
 import com.eventflow.couple.sync.SyncManager
@@ -16,7 +18,8 @@ import kotlinx.coroutines.flow.Flow
 class AppRepository(
     db: AppDatabase,
     private val auth: AuthManager,
-    private val sync: SyncManager
+    private val sync: SyncManager,
+    private val exporter: ExportManager
 ) {
     private val dao = db.dao()
 
@@ -57,4 +60,7 @@ class AppRepository(
         sync.addAnniversary(title, date, repeatYearly)
 
     suspend fun deleteAnniversary(id: String) = sync.deleteAnniversary(id)
+
+    /** M7 导出：拉快照 + 下载原图 + 打 zip 写入下载目录。 */
+    suspend fun exportPackage(): ExportResult = exporter.exportPackage()
 }

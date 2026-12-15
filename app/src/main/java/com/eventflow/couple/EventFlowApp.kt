@@ -7,6 +7,7 @@ import com.eventflow.couple.data.AuthApi
 import com.eventflow.couple.data.AuthManager
 import com.eventflow.couple.data.SecureSessionStore
 import com.eventflow.couple.data.db.AppDatabase
+import com.eventflow.couple.sync.ExportManager
 import com.eventflow.couple.sync.SyncManager
 
 class EventFlowApp : Application() {
@@ -21,6 +22,7 @@ class EventFlowApp : Application() {
         val authManager = AuthManager(authApi, store, db.dao())
         val apiClient = ApiClient(authManager)
         val syncManager = SyncManager(apiClient, db, authManager)
-        repository = AppRepository(db, authManager, syncManager)
+        val exportManager = ExportManager(this, syncManager)
+        repository = AppRepository(db, authManager, syncManager, exportManager)
     }
 }

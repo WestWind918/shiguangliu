@@ -145,6 +145,7 @@ private fun AppRoot(vm: MainViewModel) {
                         events = vm.events,
                         onRefresh = vm::refreshTimeline,
                         onRetryPending = vm::retryPendingRecords,
+                        onExport = vm::exportData,
                         onOpenAnniversaries = { showAnniversaries = true },
                         onDraftChange = vm::updateDraft,
                         onMoodSelect = vm::selectMood,

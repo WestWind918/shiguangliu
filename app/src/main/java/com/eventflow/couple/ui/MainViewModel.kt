@@ -62,6 +62,7 @@ data class TimelineUiState(
     val offlineNotice: String? = null,
     val sending: Boolean = false,
     val retrying: Boolean = false,
+    val exporting: Boolean = false,
     val attachingPhoto: Boolean = false,
     val attachedFileId: String? = null,
     val attachedPreviewUri: String? = null,
@@ -374,6 +375,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: Throwable) {
                 _timeline.value = _timeline.value.copy(sending = false)
                 _events.tryEmit(e.toUserMessage())
+            }
+        }
+    }
+
+    /** M7 导出：拉快照 + 下载原图 + 打 zip 写入系统下载目录。 */
+    fun exportData() {
+        if (_timeline.value.exporting) return
+        viewModelScope.launch {
+            _timeline.value = _timeline.value.copy(exporting = true)
+            try {
+                val result = repo.exportPackage()
+                _timeline.value = _timeline.value.copy(exporting = false)
+                _events.tryEmit(
+                    "已导出到${result.location}（${result.recordCount} 条记录 · ${result.photoCount} 张照片）"
+                )
+            } catch (e: Throwable) {
+                _timeline.value = _timeline.value.copy(exporting = false)
+                _events.tryEmit("导出失败：${e.toUserMessage()}")
             }
         }
     }
