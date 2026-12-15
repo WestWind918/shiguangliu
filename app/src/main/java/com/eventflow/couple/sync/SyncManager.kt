@@ -242,15 +242,29 @@ class SyncManager(
 
     /** 上传压缩后的照片（base64 JSON），返回云存储 fileId；仅在线可用。 */
     suspend fun uploadPhoto(jpegBytes: ByteArray): String {
-        val data = api.post(
-            "/photos/upload",
-            JSONObject()
-                .put("contentType", "image/jpeg")
-                .put("base64", Base64.encodeToString(jpegBytes, Base64.NO_WRAP))
-        )
-        return data.str("fileId").ifEmpty {
-            throw IllegalStateException("照片上传失败")
+        // 同一张图重试复用 uploadId：服务端按 uploadId 幂等，超时重试不会留下重复文件
+        val uploadId = UUID.randomUUID().toString()
+        val body = JSONObject()
+            .put("uploadId", uploadId)
+            .put("contentType", "image/jpeg")
+            .put("base64", Base64.encodeToString(jpegBytes, Base64.NO_WRAP))
+        var lastError: Throwable? = null
+        for (attempt in 1..2) {
+            try {
+                val data = api.post("/photos/upload", body)
+                return data.str("fileId").ifEmpty {
+                    throw IllegalStateException("照片上传失败")
+                }
+            } catch (e: java.net.SocketTimeoutException) {
+                lastError = e
+            } catch (e: java.io.IOException) {
+                lastError = e
+            }
         }
+        if (lastError is java.net.SocketTimeoutException) {
+            throw ApiException(408, "UPLOAD_TIMEOUT", "照片上传超时，请检查网络后重试")
+        }
+        throw lastError ?: IllegalStateException("照片上传失败")
     }
 
     /** 批量取当前空间照片的限时下载链接（fileId -> url）。 */

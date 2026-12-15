@@ -21,6 +21,13 @@ class ApiClient(private val auth: AuthManager) {
         .writeTimeout(25, TimeUnit.SECONDS)
         .build()
 
+    // 照片上传请求体约 1MB+（base64），移动网络下给更宽裕的连接/写入/读取时间
+    private val uploadClient = client.newBuilder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .build()
+
     private val jsonType = "application/json; charset=utf-8".toMediaType()
 
     suspend fun get(path: String): JSONObject = request("GET", path, null)
@@ -60,7 +67,8 @@ class ApiClient(private val auth: AuthManager) {
         } else {
             builder.get()
         }
-        client.newCall(builder.build()).execute().use { response ->
+        val httpClient = if (path == "/photos/upload") uploadClient else client
+        httpClient.newCall(builder.build()).execute().use { response ->
             val raw = response.body?.string().orEmpty()
             val json = try {
                 if (raw.isBlank()) JSONObject() else JSONObject(raw)
