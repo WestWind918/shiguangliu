@@ -20,6 +20,10 @@ const ENV_ID = process.env.TCB_ENV || 'eventflow-d8gyq9t96eed07776';
 const AUTH_ORIGIN = `https://${ENV_ID}.api.tcloudbasegateway.com`;
 const PORT = Number(process.env.PORT || 9000);
 const MAX_BODY_BYTES = 256 * 1024;
+const PHOTO_BODY_BYTES = 3 * 1024 * 1024;
+const PHOTO_MAX_BYTES = 2 * 1024 * 1024;
+// CloudBase COS_URL 签名实际固定 120 秒（maxAge 更大也会被平台钳制为 120s）
+const PHOTO_URL_MAX_AGE = 120;
 const INVITE_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_MEMBERS = 2;
 
@@ -130,13 +134,13 @@ function sendJson(res, status, body) {
   res.end(payload);
 }
 
-function readJsonBody(req) {
+function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
   return new Promise((resolve, reject) => {
     let raw = '';
     let bytes = 0;
     req.on('data', (chunk) => {
       bytes += chunk.length;
-      if (bytes > MAX_BODY_BYTES) {
+      if (bytes > maxBytes) {
         reject(new ApiError(413, 'PAYLOAD_TOO_LARGE', '请求体过大'));
         req.destroy();
         return;
@@ -230,6 +234,46 @@ function optionalFileIds(value) {
     if (ids.length >= 9) break;
   }
   return ids;
+}
+
+const PHOTO_TYPES = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+};
+
+/** 只认文件头魔数，不信任客户端声明的 contentType。 */
+function detectImageType(buf) {
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+  if (
+    buf.length >= 8 &&
+    buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47 &&
+    buf[4] === 0x0d && buf[5] === 0x0a && buf[6] === 0x1a && buf[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  if (
+    buf.length >= 12 &&
+    buf.slice(0, 4).toString('latin1') === 'RIFF' &&
+    buf.slice(8, 12).toString('latin1') === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  return null;
+}
+
+/** 记录引用的照片必须都已上传且属于当前情侣空间，防止引用别人的 fileId。 */
+async function assertPhotosInCouple(coupleId, fileIds) {
+  if (!fileIds || fileIds.length === 0) return;
+  const res = await db
+    .collection('photos')
+    .where({ coupleId, fileId: _.in(fileIds) })
+    .limit(50)
+    .get();
+  const found = new Set((res.data || []).map((p) => p.fileId));
+  if (fileIds.some((id) => !found.has(id))) {
+    throw new ApiError(400, 'INVALID_PHOTO', '照片不存在或不属于当前空间');
+  }
 }
 
 function hashInviteCode(code) {
@@ -503,6 +547,7 @@ async function handleRecordUpsert(user, body) {
   if (!content && photoFileIds.length === 0) {
     throw new ApiError(400, 'EMPTY_RECORD', '记录内容和照片不能同时为空');
   }
+  await assertPhotosInCouple(membership.coupleId, photoFileIds);
   const date = body.date === undefined || body.date === null || body.date === ''
     ? new Date().toISOString().slice(0, 10)
     : requireDate(body.date, 'date');
@@ -635,6 +680,137 @@ async function handleAnniversaryDelete(user, body) {
   return { id, deleted: true, deletedAt: now };
 }
 
+/** 上传照片：客户端压缩后以 base64 JSON 提交，云函数管理员身份写私有云存储并登记归属。 */
+async function handlePhotoUpload(user, body) {
+  const membership = await requireMembership(user.uid);
+  const rawInput = typeof body.base64 === 'string' ? body.base64.trim() : '';
+  if (!rawInput) {
+    throw new ApiError(400, 'EMPTY_PHOTO', '图片内容不能为空');
+  }
+  const base64 = rawInput.replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '');
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) {
+    throw new ApiError(400, 'INVALID_PHOTO', '图片数据格式不正确');
+  }
+  const approxBytes = Math.floor((base64.length * 3) / 4);
+  if (approxBytes > PHOTO_MAX_BYTES + 3) {
+    throw new ApiError(413, 'PHOTO_TOO_LARGE', '照片超过 2MB，请压缩后再试');
+  }
+  const buf = Buffer.from(base64, 'base64');
+  if (buf.length === 0) {
+    throw new ApiError(400, 'EMPTY_PHOTO', '图片内容不能为空');
+  }
+  if (buf.length > PHOTO_MAX_BYTES) {
+    throw new ApiError(413, 'PHOTO_TOO_LARGE', '照片超过 2MB，请压缩后再试');
+  }
+  const detected = detectImageType(buf);
+  if (!detected || !PHOTO_TYPES[detected]) {
+    throw new ApiError(400, 'INVALID_PHOTO', '仅支持 JPEG / PNG / WebP 图片');
+  }
+  const ext = PHOTO_TYPES[detected];
+  const cloudPath = `photos/${membership.coupleId}/${crypto.randomUUID()}.${ext}`;
+  let uploaded;
+  try {
+    uploaded = await app.uploadFile({ cloudPath, fileContent: buf });
+  } catch (_e) {
+    throw new ApiError(500, 'UPLOAD_FAILED', '照片上传失败，请重试');
+  }
+  if (!uploaded || !uploaded.fileID) {
+    throw new ApiError(500, 'UPLOAD_FAILED', '照片上传失败，请重试');
+  }
+  const now = Date.now();
+  const photo = {
+    fileId: uploaded.fileID,
+    coupleId: membership.coupleId,
+    ownerUid: user.uid,
+    contentType: detected,
+    size: buf.length,
+    cloudPath,
+    createdAt: now,
+  };
+  try {
+    await db.collection('photos').add(photo);
+  } catch (_e) {
+    await app.deleteFile({ fileList: [uploaded.fileID] }).catch(() => {});
+    throw new ApiError(500, 'UPLOAD_FAILED', '照片上传失败，请重试');
+  }
+  return {
+    fileId: uploaded.fileID,
+    contentType: detected,
+    size: buf.length,
+    createdAt: now,
+  };
+}
+
+/** 取限时下载链接：必须属于当前用户的情侣空间，任一 fileId 越权即整体拒绝。 */
+async function handlePhotoDownloadUrls(user, body) {
+  const membership = await requireMembership(user.uid);
+  const input = body.fileIds;
+  if (!Array.isArray(input) || input.length === 0) {
+    throw new ApiError(400, 'INVALID_FIELD', 'fileIds 不能为空');
+  }
+  const fileIds = [];
+  for (const item of input) {
+    if (typeof item !== 'string') {
+      throw new ApiError(400, 'INVALID_FIELD', 'fileIds 格式错误');
+    }
+    const id = item.trim();
+    if (!id || id.length > 512) {
+      throw new ApiError(400, 'INVALID_FIELD', 'fileIds 格式错误');
+    }
+    if (!fileIds.includes(id)) fileIds.push(id);
+    if (fileIds.length > 20) {
+      throw new ApiError(400, 'INVALID_FIELD', '一次最多请求 20 张照片');
+    }
+  }
+  const res = await db
+    .collection('photos')
+    .where({ coupleId: membership.coupleId, fileId: _.in(fileIds) })
+    .limit(50)
+    .get();
+  const owned = res.data || [];
+  const found = new Set(owned.map((p) => p.fileId));
+  if (fileIds.some((id) => !found.has(id))) {
+    throw new ApiError(403, 'PHOTO_FORBIDDEN', '无权访问该照片');
+  }
+  const maxAgeRaw = Number(body.maxAge);
+  const maxAge = Number.isFinite(maxAgeRaw) && maxAgeRaw >= 1
+    ? Math.min(Math.floor(maxAgeRaw), PHOTO_URL_MAX_AGE)
+    : PHOTO_URL_MAX_AGE;
+  let result;
+  try {
+    result = await app.getTempFileURL({
+      fileList: owned.map((p) => ({ fileID: p.fileId, maxAge, urlType: 'COS_URL' })),
+    });
+  } catch (_e) {
+    throw new ApiError(502, 'URL_FAILED', '获取照片访问链接失败，请重试');
+  }
+  const now = Date.now();
+  const urls = [];
+  for (const item of result.fileList || []) {
+    if (item.code !== 'SUCCESS' || !item.tempFileURL) {
+      throw new ApiError(502, 'URL_FAILED', '获取照片访问链接失败，请重试');
+    }
+    let expiresAt = now + maxAge * 1000;
+    try {
+      // COS 签名链接自带 q-sign-time=start;end，按真实签名到期时间返回（平台可能钳制 TTL）
+      const st = (new URL(item.tempFileURL).searchParams.get('q-sign-time') || '').split(';');
+      const end = Number(st[1]);
+      if (Number.isFinite(end) && end > 0) expiresAt = end * 1000;
+    } catch (_e) {
+      // 保留保守估计
+    }
+    urls.push({ fileId: item.fileID, url: item.tempFileURL, expiresAt });
+  }
+  if (urls.length !== owned.length) {
+    throw new ApiError(502, 'URL_FAILED', '获取照片访问链接失败，请重试');
+  }
+  return {
+    urls,
+    requestedMaxAge: maxAge,
+    serverTime: now,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // 路由
 // ---------------------------------------------------------------------------
@@ -650,6 +826,8 @@ const ROUTES = [
   { method: 'GET', path: '/anniversaries', handler: ({ user }) => handleAnniversariesGet(user) },
   { method: 'POST', path: '/anniversaries', handler: ({ user, body }) => handleAnniversaryUpsert(user, body) },
   { method: 'POST', path: '/anniversaries/delete', handler: ({ user, body }) => handleAnniversaryDelete(user, body) },
+  { method: 'POST', path: '/photos/upload', handler: ({ user, body }) => handlePhotoUpload(user, body) },
+  { method: 'POST', path: '/photos/download-urls', handler: ({ user, body }) => handlePhotoDownloadUrls(user, body) },
 ];
 
 function normalizePath(rawPathname) {
@@ -689,8 +867,6 @@ const server = http.createServer(async (req, res) => {
     if (!route) {
       // 预留接口：M6 / M7 实现前明确返回 501，避免误以为已经可用
       const pendingPaths = new Set([
-        '/photos/download-urls',
-        '/photos/upload',
         '/export',
       ]);
       if (pendingPaths.has(path)) {
@@ -700,7 +876,8 @@ const server = http.createServer(async (req, res) => {
     }
 
     const user = await requireUser(req);
-    const body = req.method === 'POST' ? await readJsonBody(req) : {};
+    const bodyLimit = path === '/photos/upload' ? PHOTO_BODY_BYTES : MAX_BODY_BYTES;
+    const body = req.method === 'POST' ? await readJsonBody(req, bodyLimit) : {};
     const data = await route.handler({ req, res, url, user, body });
     sendJson(res, 200, { ok: true, data });
   } catch (err) {

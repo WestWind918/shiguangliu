@@ -7,7 +7,7 @@
       "name": "api",
       "description": "时光流 HTTP API（JWT 验签 + NoSQL 数据读写）",
       "runtime": "Nodejs18.15",
-      "timeout": 10,
+      "timeout": 20,
       "memorySize": 256
     }
   ]
