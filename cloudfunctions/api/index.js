@@ -24,6 +24,9 @@ const PHOTO_BODY_BYTES = 3 * 1024 * 1024;
 const PHOTO_MAX_BYTES = 2 * 1024 * 1024;
 // CloudBase COS_URL 签名实际固定 120 秒（maxAge 更大也会被平台钳制为 120s）
 const PHOTO_URL_MAX_AGE = 120;
+const EXPORT_SCHEMA_VERSION = 1;
+const EXPORT_PAGE_SIZE = 100;
+const EXPORT_MAX_ITEMS = 5000;
 const INVITE_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_MEMBERS = 2;
 
@@ -832,6 +835,93 @@ async function handlePhotoDownloadUrls(user, body) {
   };
 }
 
+/** 分页取全量文档（单次查询上限 100，避免导出被截断）。 */
+async function fetchAllDocs(collection, condition, orderField, orderDir) {
+  const all = [];
+  let offset = 0;
+  while (all.length < EXPORT_MAX_ITEMS) {
+    let query = db.collection(collection).where(condition);
+    if (orderField) query = query.orderBy(orderField, orderDir || 'asc');
+    const res = await query.skip(offset).limit(EXPORT_PAGE_SIZE).get();
+    const rows = res.data || [];
+    all.push(...rows);
+    if (rows.length < EXPORT_PAGE_SIZE) break;
+    offset += rows.length;
+  }
+  return all;
+}
+
+/**
+ * 导出快照：当前账号所属情侣空间的完整数据（含软删除墓碑，便于忠实还原）。
+ * 照片本身不经过云函数，客户端按 photos[].fileId 换限时链接后自行打包原图。
+ */
+async function handleExport(user) {
+  const membership = await requireMembership(user.uid);
+  const coupleId = membership.coupleId;
+  const couple = await getDocById('couples', coupleId);
+  const [members, records, anniversaries, photos] = await Promise.all([
+    fetchAllDocs('members', { coupleId }, 'joinedAt', 'asc'),
+    fetchAllDocs('records', { coupleId }, 'createdAt', 'asc'),
+    fetchAllDocs('anniversaries', { coupleId }, 'date', 'asc'),
+    fetchAllDocs('photos', { coupleId }, 'createdAt', 'asc'),
+  ]);
+  const now = Date.now();
+  const recordItems = records.map((r) => ({
+    id: r._id,
+    authorUid: r.authorUid,
+    content: r.content || '',
+    mood: r.mood || '',
+    date: r.date || '',
+    photoFileIds: Array.isArray(r.photoFileIds) ? r.photoFileIds : [],
+    createdAt: r.createdAt || 0,
+    updatedAt: r.updatedAt || 0,
+    deleted: Boolean(r.deleted),
+    deletedAt: r.deletedAt === undefined ? null : r.deletedAt,
+  }));
+  const anniversaryItems = anniversaries.map((a) => ({
+    id: a._id,
+    ownerUid: a.ownerUid,
+    title: a.title || '',
+    date: a.date || '',
+    repeatYearly: Boolean(a.repeatYearly),
+    createdAt: a.createdAt || 0,
+    updatedAt: a.updatedAt || 0,
+    deleted: Boolean(a.deleted),
+    deletedAt: a.deletedAt === undefined ? null : a.deletedAt,
+  }));
+  const photoItems = photos.map((p) => ({
+    id: p._id,
+    fileId: p.fileId,
+    contentType: p.contentType || '',
+    size: p.size || 0,
+    ownerUid: p.ownerUid || '',
+    createdAt: p.createdAt || 0,
+  }));
+  return {
+    schemaVersion: EXPORT_SCHEMA_VERSION,
+    app: { name: '时光流', packageName: 'com.eventflow.couple' },
+    exportedAt: now,
+    exportedByUid: user.uid,
+    couple: couple
+      ? { id: coupleId, ownerUid: couple.ownerUid, createdAt: couple.createdAt }
+      : { id: coupleId, ownerUid: '', createdAt: 0 },
+    members: members.map((m) => ({ uid: m.uid, joinedAt: m.joinedAt || 0 })),
+    records: recordItems,
+    anniversaries: anniversaryItems,
+    photos: photoItems,
+    counts: {
+      members: members.length,
+      records: recordItems.length,
+      recordsActive: recordItems.filter((r) => !r.deleted).length,
+      recordsDeleted: recordItems.filter((r) => r.deleted).length,
+      anniversaries: anniversaryItems.length,
+      anniversariesActive: anniversaryItems.filter((a) => !a.deleted).length,
+      anniversariesDeleted: anniversaryItems.filter((a) => a.deleted).length,
+      photos: photoItems.length,
+    },
+  };
+}
+
 // ---------------------------------------------------------------------------
 // 路由
 // ---------------------------------------------------------------------------
@@ -849,6 +939,7 @@ const ROUTES = [
   { method: 'POST', path: '/anniversaries/delete', handler: ({ user, body }) => handleAnniversaryDelete(user, body) },
   { method: 'POST', path: '/photos/upload', handler: ({ user, body }) => handlePhotoUpload(user, body) },
   { method: 'POST', path: '/photos/download-urls', handler: ({ user, body }) => handlePhotoDownloadUrls(user, body) },
+  { method: 'GET', path: '/export', handler: ({ user }) => handleExport(user) },
 ];
 
 function normalizePath(rawPathname) {
@@ -886,13 +977,6 @@ const server = http.createServer(async (req, res) => {
 
     const route = ROUTES.find((r) => r.method === req.method && r.path === path);
     if (!route) {
-      // 预留接口：M6 / M7 实现前明确返回 501，避免误以为已经可用
-      const pendingPaths = new Set([
-        '/export',
-      ]);
-      if (pendingPaths.has(path)) {
-        throw new ApiError(501, 'NOT_IMPLEMENTED', '该接口将在后续里程碑实现');
-      }
       throw new ApiError(404, 'ROUTE_NOT_FOUND', '接口不存在');
     }
 
