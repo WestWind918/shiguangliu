@@ -1,0 +1,72 @@
+# AGENTS.md — 时光流（Event Flow）项目规则（软约束）
+
+本文件约束后续所有参与编码的 AI 工具/助手。软约束：遇到问题可以改，但改动前先告知用户，并同步更新 `开发方案.md`。与 `开发方案.md` 冲突时以方案为准，先提出再动手。
+
+## 项目事实
+
+- 应用名「时光流」，包名 `com.eventflow.couple`（定死）。
+- 原生 Android：Kotlin + Jetpack Compose + Room。
+- 后端：CloudBase 环境 `eventflow-d8gyq9t96eed07776`（个人版，ap-shanghai，2027-01-15 到期）。
+- 数据库：**NoSQL 文档型数据库**（不是 MySQL，不是 PostgreSQL；无 RLS / PostgREST）。
+- 认证域名：`https://eventflow-d8gyq9t96eed07776.api.tcloudbasegateway.com`
+  - `/auth/v1/*`：CloudBase 平台邮箱验证码登录（verification → verification/verify → signup → certs）
+  - 客户端只带 publishable key；验证码由平台生成并发送，自建云函数不参与发码
+- 业务域名：`https://eventflow-d8gyq9t96eed07776-1561220949.ap-shanghai.app.tcloudbase.com`
+  - `/api/*` → 网关路由 → 单个 HTTP 云函数 `api`（Node 18，端口 9000），带 `Authorization: Bearer <access_token>`
+  - 两个域名不可混用：认证域名下的 `/api/*` 只认管理员凭证，普通 user token 会被拒
+- 云存储 bucket：`6576-eventflow-d8gyq9t96eed07776-1561220949`，服务端域名 `eventflow-d8gyq9t96eed07776.storage.tcloudbase.com`。
+
+## 硬性禁止
+
+- 不引入 LeanCloud，不引入 CloudBase Android SDK；客户端纯 HTTPS（OkHttp/Ktor）。
+- 不调用平台 `/v1/functions/{name}` 路径；客户端不直连数据库、不直传管理员凭证。
+- 集合权限保持「无权限」，一切读写经云函数 `api`。
+- 服务端 API Key（`CLOUDBASE_APIKEY`）只放云函数环境变量；不进 APK、不进 Git、不进日志、不进响应。
+- 不信任请求体/查询参数里自报的 uid；uid 只从验签后的 JWT `sub` 取。
+- 不返回、不打印 `x-cloudbase-context`、请求头全集、`process.env`；不做回显调试接口。
+- 签名 keystore 与密码不进 Git。
+
+## 架构分层
+
+- 固定链路：`UI → ViewModel → Repository → Room`。Room 是本地唯一事实来源；UI 只观察 Room，不直接调 HTTP 或 DAO。
+- 同步层独立（WorkManager + 手动下拉刷新），是唯一允许发业务 HTTP 请求的模块；Repository 不做「有时本地、有时远端」的分支。
+- 接口统一返回 `{ "ok": true, "data": ... }` 或 `{ "ok": false, "code": "...", "message": "..." }`。
+
+## 离线口径（冻结）
+
+- 在线写入；离线只允许查看 Room 已有数据 + **新建**草稿（`syncState = PENDING / FAILED`，界面显示「待上传」，不假装已同步）；联网后按客户端 UUID 幂等重试。
+- 不做完整离线双向同步引擎：不做后台自动合并、不做版本冲突解决、不做离线改/删生效、不做墓碑长期保留策略。
+- 修改/删除记录、拉取对方更新需要联网（手动下拉刷新）。
+- 需要改变此口径时，先停下询问用户；`syncState` 字段保留 `LOCAL_ONLY / PENDING / SYNCED / FAILED`。
+
+## 数据模型（仅这 5 个集合）
+
+`couples` / `members` / `invites` / `records` / `anniversaries`。
+
+- 时间存 UTC 毫秒；`_id` 为客户端 UUID（records/anniversaries）或服务端生成；软删除 `deleted: true` + `deletedAt`。
+- `records`、`anniversaries` 追加式、只允许作者本人改删（服务端校验 `authorUid/ownerUid == 当前 uid`），另一方只读；纪念日创建者拥有。
+- 邀请码：服务端生成 ≥8 位随机码，只存 SHA-256 哈希，不存明文；24 小时过期，一次性核销，成员上限 2。
+- 一个 uid 只能属于一个情侣空间。新增集合/字段前先问用户并同步更新方案。
+
+## 鉴权与登录
+
+- 云函数从 `Authorization: Bearer <access_token>` 取 JWT，经 `/auth/v1/certs` 公钥验签并取 `sub` 作为 uid。
+- 登录用 CloudBase 邮箱验证码；access/refresh token 存 EncryptedSharedPreferences 或 DataStore + Android Keystore；401 时刷新一次，失败回登录页。
+- 申请人邀请码核销：服务端校验哈希、过期、未用、成员上限 2。
+
+## 接口范围（首版）
+
+`POST /api/session/bootstrap`、`POST /api/couple/create`、`POST /api/invite/create`、`POST /api/invite/redeem`、`GET /api/timeline`、`POST /api/records`、`POST /api/records/delete`、`GET/POST /api/anniversaries`、`POST /api/anniversaries/delete`、`POST /api/photos/download-urls`、`POST /api/photos/upload`、`GET /api/export`。
+超出范围的新接口先和用户确认。
+
+## 安全
+
+- 照片放云存储，私有读 + 限时链接（有效期 ≤ 2 小时），库里只存 fileID；非本空间文件不得签发链接。
+- 导出 JSON + 原图 + 清单 + `schemaVersion`；导出包不得包含 token/密钥。
+- 不部署任何回显请求头/环境变量的调试接口。
+
+## 开发流程
+
+- 里程碑 M0–M8 按 `开发方案.md` 第 9 节推进；M1（CloudBase 闸门）未通过不写业务界面。
+- 每阶段完成后按验收标准实测（真机双账号 + curl），不通过不进下一阶段。
+- 遇到环境限制（如邮箱验证码 REST 细节）按方案第 10 节兜底，并告知用户。
