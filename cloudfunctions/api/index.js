@@ -422,12 +422,14 @@ async function handleInviteRedeem(user, body) {
     throw new ApiError(409, 'INVITE_USED', '邀请码已被使用');
   }
 
+  let memberDocId = null;
   try {
-    await db.collection('members').add({
+    const added = await db.collection('members').add({
       coupleId: invite.coupleId,
       uid: user.uid,
       joinedAt: now,
     });
+    memberDocId = added.id || (added.ids && added.ids[0]) || null;
   } catch (_e) {
     // 正在加入另一个空间（members.uid 唯一索引冲突）：释放刚占用的邀请码
     await db
@@ -436,6 +438,32 @@ async function handleInviteRedeem(user, body) {
       .update({ usedAt: null, usedBy: null })
       .catch(() => {});
     throw new ApiError(409, 'ALREADY_IN_COUPLE', '你已经在另一个情侣空间里了');
+  }
+
+  // 并发兜底：两个不同用户同时核销同一空间的多张邀请码时，加入后再数一次成员，
+  // 超出上限就回滚本次加入并释放邀请码，保证空间永远不会出现第三个人。
+  let finalCount;
+  try {
+    finalCount = await countMembers(invite.coupleId);
+  } catch (_e) {
+    finalCount = MAX_MEMBERS + 1;
+  }
+  if (finalCount > MAX_MEMBERS) {
+    if (memberDocId) {
+      await db.collection('members').doc(memberDocId).remove().catch(() => {});
+    } else {
+      await db
+        .collection('members')
+        .where({ coupleId: invite.coupleId, uid: user.uid })
+        .remove()
+        .catch(() => {});
+    }
+    await db
+      .collection('invites')
+      .doc(invite._id)
+      .update({ usedAt: null, usedBy: null })
+      .catch(() => {});
+    throw new ApiError(409, 'COUPLE_FULL', '对方空间已有两人');
   }
 
   return { coupleId: invite.coupleId, alreadyMember: false };
