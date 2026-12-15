@@ -565,7 +565,7 @@ async function handleAnniversariesGet(user) {
   const membership = await requireMembership(user.uid);
   const res = await db
     .collection('anniversaries')
-    .where({ coupleId: membership.coupleId })
+    .where({ coupleId: membership.coupleId, deleted: false })
     .orderBy('date', 'asc')
     .limit(200)
     .get();
