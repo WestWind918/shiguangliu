@@ -1,0 +1,288 @@
+#!/usr/bin/env python3
+"""时光流导出包校验/还原工具（M7）。
+
+用法：
+  python tools/verify_export_package.py <export.zip> [--restore-dir DIR]
+
+校验内容：
+  1. manifest.json / data.json 的 schemaVersion 一致且为 1，app/packageName 正确；
+  2. manifest.files 覆盖且仅覆盖压缩包内除 manifest.json 外的全部文件，字节数与 SHA-256 全部一致；
+  3. counts 与 data.json 实际数组长度、软删除数量一致；
+  4. id 唯一、成员引用（authorUid/ownerUid/exportedByUid）都在 members 中，
+     记录的 photoFileIds 均能在 photos 中找到；每张照片在包内有对应原图且大小/哈希一致；
+  5. 不含疑似凭据字段（Bearer / access_token / refresh_token 等）。
+
+--restore-dir DIR 会在另一台设备（电脑）上完整还原：
+  写出 data.json、manifest.json、photos/ 原图，并生成 restored.sqlite
+  （表：couple, members, records, anniversaries, photos）。
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import sys
+import zipfile
+
+EXPECTED_SCHEMA = 1
+EXPECTED_APP = "时光流"
+EXPECTED_PACKAGE = "com.eventflow.couple"
+FORBIDDEN_STRINGS = ("Bearer ", "access_token", "refresh_token", "CLOUDBASE_APIKEY", "client_secret")
+
+
+def fail(msg):
+    print(f"[FAIL] {msg}")
+    sys.exit(1)
+
+
+def sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def load_json(zf: zipfile.ZipFile, name: str):
+    if name not in zf.namelist():
+        fail(f"压缩包缺少 {name}")
+    try:
+        return json.loads(zf.read(name).decode("utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        fail(f"{name} 不是合法 UTF-8 JSON：{exc}")
+
+
+def verify(zf: zipfile.ZipFile):
+    names = zf.namelist()
+    if len(names) != len(set(names)):
+        fail("压缩包内有重名条目")
+    for name in names:
+        if name.startswith("/") or ".." in name.replace("\\", "/").split("/"):
+            fail(f"非法路径条目：{name}")
+
+    manifest = load_json(zf, "manifest.json")
+    data = load_json(zf, "data.json")
+
+    if manifest.get("schemaVersion") != EXPECTED_SCHEMA:
+        fail(f"manifest.schemaVersion 应为 {EXPECTED_SCHEMA}")
+    if data.get("schemaVersion") != EXPECTED_SCHEMA:
+        fail(f"data.schemaVersion 应为 {EXPECTED_SCHEMA}")
+    if manifest.get("app") != EXPECTED_APP or manifest.get("packageName") != EXPECTED_PACKAGE:
+        fail("manifest 的 app/packageName 不匹配")
+
+    entries = [n for n in names if n != "manifest.json"]
+    files = manifest.get("files")
+    if not isinstance(files, list) or not files:
+        fail("manifest.files 缺失")
+    listed_paths = [f.get("path") for f in files]
+    if len(listed_paths) != len(set(listed_paths)):
+        fail("manifest.files 有重复路径")
+    if set(listed_paths) != set(entries):
+        fail(f"manifest.files 与压缩包条目不一致：缺失 {set(entries) - set(listed_paths)}，多余 {set(listed_paths) - set(entries)}")
+    if "data.json" not in listed_paths:
+        fail("manifest.files 未包含 data.json")
+
+    for f in files:
+        raw = zf.read(f["path"])
+        if len(raw) != f.get("bytes"):
+            fail(f"{f['path']} 字节数不符：实际 {len(raw)}，清单 {f.get('bytes')}")
+        if sha256(raw) != f.get("sha256"):
+            fail(f"{f['path']} SHA-256 不符")
+
+    counts = data.get("counts") or {}
+    if manifest.get("counts") != counts:
+        fail("manifest.counts 与 data.counts 不一致")
+
+    members = data.get("members") or []
+    member_uids = {m.get("uid") for m in members if m.get("uid")}
+    couple = data.get("couple") or {}
+    if not couple.get("id"):
+        fail("缺少 couple.id")
+    if data.get("exportedByUid") not in member_uids:
+        fail("exportedByUid 不在成员列表中")
+
+    records = data.get("records") or []
+    anniversaries = data.get("anniversaries") or []
+    photos = data.get("photos") or []
+
+    def expect_count(key, actual):
+        if counts.get(key) != actual:
+            fail(f"counts.{key}={counts.get(key)}，实际 {actual}")
+
+    expect_count("members", len(members))
+    expect_count("records", len(records))
+    expect_count("recordsActive", sum(1 for r in records if not r.get("deleted")))
+    expect_count("recordsDeleted", sum(1 for r in records if r.get("deleted")))
+    expect_count("anniversaries", len(anniversaries))
+    expect_count("anniversariesActive", sum(1 for a in anniversaries if not a.get("deleted")))
+    expect_count("anniversariesDeleted", sum(1 for a in anniversaries if a.get("deleted")))
+    expect_count("photos", len(photos))
+
+    photo_by_file = {}
+    photo_by_id = {}
+    for p in photos:
+        pid = p.get("id")
+        if not pid or pid in photo_by_id:
+            fail(f"照片 id 缺失或重复：{pid}")
+        photo_by_id[pid] = p
+        file_id = p.get("fileId")
+        if not file_id or file_id in photo_by_file:
+            fail(f"照片 fileId 缺失或重复：{file_id}")
+        if p.get("ownerUid") not in member_uids:
+            fail(f"照片 {pid} ownerUid 不在成员中")
+        photo_by_file[file_id] = p
+
+    file_entries = {f["path"]: f for f in files}
+    photo_paths = set()
+    for p in photos:
+        pid = p.get("id")
+        ext = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}.get(str(p.get("contentType", "")).lower(), "bin")
+        safe_id = re.sub(r"[^A-Za-z0-9._-]", "_", str(pid))
+        path = f"photos/{safe_id}.{ext}"
+        if path not in file_entries:
+            fail(f"照片 {pid} 缺少原图条目 {path}")
+        entry = file_entries[path]
+        if entry.get("photoId") != pid or entry.get("fileId") != p.get("fileId"):
+            fail(f"照片 {path} 的清单元数据与 data.json 不一致")
+        if entry.get("bytes") != p.get("size"):
+            fail(f"照片 {path} 大小与元数据不一致：文件 {entry.get('bytes')}，元数据 {p.get('size')}")
+        photo_paths.add(path)
+    extra_photos = {f["path"] for f in files if f["path"].startswith("photos/")} - photo_paths
+    if extra_photos:
+        fail(f"压缩包内有多余照片：{sorted(extra_photos)}")
+
+    record_ids = set()
+    for r in records:
+        rid = r.get("id")
+        if not rid or rid in record_ids:
+            fail(f"记录 id 缺失或重复：{rid}")
+        record_ids.add(rid)
+        if r.get("authorUid") not in member_uids:
+            fail(f"记录 {rid} authorUid 不在成员中")
+        for fid in r.get("photoFileIds") or []:
+            if fid not in photo_by_file:
+                fail(f"记录 {rid} 引用了不存在的照片 {fid}")
+        if r.get("deleted") and r.get("deletedAt") is None:
+            fail(f"已删除记录 {rid} 缺少 deletedAt")
+
+    anniv_ids = set()
+    for a in anniversaries:
+        aid = a.get("id")
+        if not aid or aid in anniv_ids:
+            fail(f"纪念日 id 缺失或重复：{aid}")
+        anniv_ids.add(aid)
+        if a.get("ownerUid") not in member_uids:
+            fail(f"纪念日 {aid} ownerUid 不在成员中")
+
+    for name in ("data.json", "manifest.json"):
+        text = zf.read(name).decode("utf-8")
+        for word in FORBIDDEN_STRINGS:
+            if word in text:
+                fail(f"{name} 含疑似凭据串：{word}")
+
+    return manifest, data
+
+
+def restore(zf: zipfile.ZipFile, data, manifest, dest):
+    os.makedirs(dest, exist_ok=True)
+    photos_dir = os.path.join(dest, "photos")
+    os.makedirs(photos_dir, exist_ok=True)
+    with open(os.path.join(dest, "data.json"), "wb") as fh:
+        fh.write(zf.read("data.json"))
+    with open(os.path.join(dest, "manifest.json"), "wb") as fh:
+        fh.write(zf.read("manifest.json"))
+    for name in zf.namelist():
+        if name.startswith("photos/"):
+            with open(os.path.join(dest, name), "wb") as fh:
+                fh.write(zf.read(name))
+
+    db_path = os.path.join(dest, "restored.sqlite")
+    if os.path.exists(db_path):
+        os.remove(db_path)
+    con = sqlite3.connect(db_path)
+    cur = con.cursor()
+    cur.executescript(
+        """
+        CREATE TABLE couple (id TEXT PRIMARY KEY, owner_uid TEXT, created_at INTEGER);
+        CREATE TABLE members (uid TEXT PRIMARY KEY, joined_at INTEGER);
+        CREATE TABLE records (
+            id TEXT PRIMARY KEY, author_uid TEXT, content TEXT, mood TEXT, date TEXT,
+            photo_file_ids TEXT, created_at INTEGER, updated_at INTEGER,
+            deleted INTEGER, deleted_at INTEGER
+        );
+        CREATE TABLE anniversaries (
+            id TEXT PRIMARY KEY, owner_uid TEXT, title TEXT, date TEXT,
+            repeat_yearly INTEGER, created_at INTEGER, updated_at INTEGER,
+            deleted INTEGER, deleted_at INTEGER
+        );
+        CREATE TABLE photos (
+            id TEXT PRIMARY KEY, file_id TEXT, content_type TEXT, size INTEGER,
+            owner_uid TEXT, created_at INTEGER, package_path TEXT
+        );
+        """
+    )
+    c = data["couple"]
+    cur.execute("INSERT INTO couple VALUES (?,?,?)", (c["id"], c.get("ownerUid"), c.get("createdAt")))
+    for m in data["members"]:
+        cur.execute("INSERT INTO members VALUES (?,?)", (m["uid"], m.get("joinedAt")))
+    for r in data["records"]:
+        cur.execute(
+            "INSERT INTO records VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (
+                r["id"], r["authorUid"], r.get("content", ""), r.get("mood", ""), r.get("date", ""),
+                json.dumps(r.get("photoFileIds") or [], ensure_ascii=False),
+                r.get("createdAt"), r.get("updatedAt"), 1 if r.get("deleted") else 0, r.get("deletedAt"),
+            ),
+        )
+    for a in data["anniversaries"]:
+        cur.execute(
+            "INSERT INTO anniversaries VALUES (?,?,?,?,?,?,?,?,?)",
+            (
+                a["id"], a["ownerUid"], a.get("title", ""), a.get("date", ""),
+                1 if a.get("repeatYearly") else 0, a.get("createdAt"), a.get("updatedAt"),
+                1 if a.get("deleted") else 0, a.get("deletedAt"),
+            ),
+        )
+    for p in data["photos"]:
+        ext = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}.get(str(p.get("contentType", "")).lower(), "bin")
+        safe_id = re.sub(r"[^A-Za-z0-9._-]", "_", str(p["id"]))
+        cur.execute(
+            "INSERT INTO photos VALUES (?,?,?,?,?,?,?)",
+            (p["id"], p["fileId"], p.get("contentType"), p.get("size"), p.get("ownerUid"), p.get("createdAt"), f"photos/{safe_id}.{ext}"),
+        )
+    con.commit()
+    con.close()
+    return db_path
+
+
+def main():
+    parser = argparse.ArgumentParser(description="校验并还原时光流导出包")
+    parser.add_argument("zip_path")
+    parser.add_argument("--restore-dir")
+    args = parser.parse_args()
+
+    with zipfile.ZipFile(args.zip_path) as zf:
+        manifest, data = verify(zf)
+        counts = data["counts"]
+        exported_at = data.get("exportedAt")
+        print(f"[OK] 导出包校验通过：{os.path.basename(args.zip_path)}")
+        print(f"     schemaVersion={manifest['schemaVersion']} exportedAt={exported_at}")
+        print(f"     成员 {counts['members']} · 记录 {counts['records']}（有效 {counts['recordsActive']} / 软删 {counts['recordsDeleted']}）")
+        print(f"     纪念日 {counts['anniversaries']}（有效 {counts['anniversariesActive']} / 软删 {counts['anniversariesDeleted']}）· 照片 {counts['photos']}")
+        if args.restore_dir:
+            db_path = restore(zf, data, manifest, args.restore_dir)
+            con = sqlite3.connect(db_path)
+            cur = con.cursor()
+            tables = {
+                t: cur.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+                for t in ("couple", "members", "records", "anniversaries", "photos")
+            }
+            missing = []
+            for row in cur.execute("SELECT package_path FROM photos"):
+                if not os.path.exists(os.path.join(args.restore_dir, row[0])):
+                    missing.append(row[0])
+            con.close()
+            if missing:
+                fail(f"还原后缺少照片文件：{missing}")
+            print(f"[OK] 已还原到 {args.restore_dir}（restored.sqlite + photos/）：{tables}")
+
+
+if __name__ == "__main__":
+    main()
