@@ -88,12 +88,13 @@ class AuthApi(private val deviceIdProvider: () -> String) {
         }
 
     suspend fun refresh(refreshToken: String): AuthTokens = withContext(Dispatchers.IO) {
+        // client_id 必须是环境 ID（不是 publishable key）；同时放在 query 与 body 兼容网关校验
         val json = post(
-            "/auth/v1/token",
+            "/auth/v1/token?client_id=${ApiConfig.ENV_ID}",
             JSONObject()
                 .put("grant_type", "refresh_token")
                 .put("refresh_token", refreshToken)
-                .put("client_id", ApiConfig.PUBLISHABLE_KEY)
+                .put("client_id", ApiConfig.ENV_ID)
         )
         parseTokens(json, "")
     }
