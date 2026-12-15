@@ -1,5 +1,6 @@
 package com.eventflow.couple.data
 
+import com.eventflow.couple.data.db.AnniversaryEntity
 import com.eventflow.couple.data.db.AppDatabase
 import com.eventflow.couple.data.db.RecordEntity
 import com.eventflow.couple.data.db.SessionEntity
@@ -20,6 +21,7 @@ class AppRepository(
 
     val session: Flow<SessionEntity?> = dao.observeSession()
     val records: Flow<List<RecordEntity>> = dao.observeRecords()
+    val anniversaries: Flow<List<AnniversaryEntity>> = dao.observeAnniversaries()
 
     suspend fun sendEmailCode(email: String): String = auth.sendEmailCode(email)
 
@@ -40,4 +42,9 @@ class AppRepository(
 
     suspend fun addRecord(content: String, mood: String): RecordEntity =
         sync.addRecord(content, mood)
+
+    suspend fun addAnniversary(title: String, date: String, repeatYearly: Boolean): AnniversaryEntity =
+        sync.addAnniversary(title, date, repeatYearly)
+
+    suspend fun deleteAnniversary(id: String) = sync.deleteAnniversary(id)
 }

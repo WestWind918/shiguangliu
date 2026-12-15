@@ -4,6 +4,7 @@ import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Arrangement
@@ -25,7 +26,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
@@ -33,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.eventflow.couple.ui.AnniversaryScreen
 import com.eventflow.couple.ui.LoginScreen
 import com.eventflow.couple.ui.MainViewModel
 import com.eventflow.couple.ui.PairScreen
@@ -103,17 +108,43 @@ private fun AppRoot(vm: MainViewModel) {
                     onLogout = vm::logout
                 )
             } else {
-                TimelineScreen(
-                    session = session,
-                    records = records,
-                    state = timeline,
-                    events = vm.events,
-                    onRefresh = vm::refreshTimeline,
-                    onDraftChange = vm::updateDraft,
-                    onMoodSelect = vm::selectMood,
-                    onSend = vm::sendRecord,
-                    onLogout = vm::logout
-                )
+                val anniversaries by vm.anniversaries.collectAsStateWithLifecycle()
+                val anniversary by vm.anniversary.collectAsStateWithLifecycle()
+                var showAnniversaries by rememberSaveable { mutableStateOf(false) }
+
+                LaunchedEffect(session.uid) { showAnniversaries = false }
+
+                if (showAnniversaries) {
+                    BackHandler { showAnniversaries = false }
+                    AnniversaryScreen(
+                        session = session,
+                        anniversaries = anniversaries,
+                        state = anniversary,
+                        refreshing = timeline.refreshing,
+                        offlineNotice = timeline.offlineNotice,
+                        events = vm.events,
+                        onRefresh = vm::refreshTimeline,
+                        onTitleChange = vm::updateAnniversaryTitle,
+                        onDateChange = vm::updateAnniversaryDate,
+                        onRepeatToggle = vm::toggleAnniversaryRepeat,
+                        onAdd = vm::addAnniversary,
+                        onDelete = vm::deleteAnniversary,
+                        onBack = { showAnniversaries = false }
+                    )
+                } else {
+                    TimelineScreen(
+                        session = session,
+                        records = records,
+                        state = timeline,
+                        events = vm.events,
+                        onRefresh = vm::refreshTimeline,
+                        onOpenAnniversaries = { showAnniversaries = true },
+                        onDraftChange = vm::updateDraft,
+                        onMoodSelect = vm::selectMood,
+                        onSend = vm::sendRecord,
+                        onLogout = vm::logout
+                    )
+                }
             }
         }
     }

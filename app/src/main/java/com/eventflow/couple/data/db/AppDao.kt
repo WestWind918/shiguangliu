@@ -35,4 +35,19 @@ interface AppDao {
 
     @Query("DELETE FROM records WHERE coupleId != :coupleId")
     suspend fun deleteRecordsOutside(coupleId: String)
+
+    @Query("SELECT * FROM anniversaries WHERE deleted = 0 ORDER BY date ASC, createdAt ASC LIMIT 200")
+    fun observeAnniversaries(): Flow<List<AnniversaryEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAnniversaries(items: List<AnniversaryEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAnniversary(item: AnniversaryEntity)
+
+    @Query("DELETE FROM anniversaries")
+    suspend fun clearAnniversaries()
+
+    @Query("UPDATE anniversaries SET deleted = 1, deletedAt = :now, updatedAt = :now WHERE id = :id")
+    suspend fun markAnniversaryDeleted(id: String, now: Long)
 }

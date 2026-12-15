@@ -40,3 +40,21 @@ data class RecordEntity(
     val deletedAt: Long? = null,
     val syncState: String = "SYNCED"
 )
+
+/**
+ * 纪念日（软删除；仅 deleted = 0 展示）。
+ * repeatYearly = true 时按每年同月同日计算下一个周年（2 月 29 日在平年落到 2 月 28 日）。
+ */
+@Entity(tableName = "anniversaries")
+data class AnniversaryEntity(
+    @PrimaryKey val id: String,
+    val coupleId: String,
+    val ownerUid: String,
+    val title: String,
+    val date: String,
+    val repeatYearly: Boolean = false,
+    val createdAt: Long,
+    val updatedAt: Long,
+    val deleted: Boolean = false,
+    val deletedAt: Long? = null
+)

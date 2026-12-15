@@ -3,6 +3,7 @@ package com.eventflow.couple.sync
 import androidx.room.withTransaction
 import com.eventflow.couple.data.ApiClient
 import com.eventflow.couple.data.AuthManager
+import com.eventflow.couple.data.db.AnniversaryEntity
 import com.eventflow.couple.data.db.AppDatabase
 import com.eventflow.couple.data.db.RecordEntity
 import com.eventflow.couple.data.db.SessionEntity
@@ -74,12 +75,33 @@ class SyncManager(
         updateSession { it.copy(coupleId = coupleId, bootstrapped = true) }
     }
 
-    /** 先 bootstrap 再按需拉时间线；返回是否还没有情侣空间。 */
+    /** 全量刷新纪念日并替换本地缓存（服务端已过滤软删除，本地仍只展示 deleted = 0）。 */
+    suspend fun refreshAnniversaries() {
+        val session = dao.getSession() ?: return
+        val coupleId = session.coupleId ?: return
+        val data = api.get("/anniversaries")
+        val array = data.optJSONArray("anniversaries") ?: return
+        val items = buildList {
+            for (i in 0 until array.length()) {
+                val item = array.optJSONObject(i) ?: continue
+                if (item.optBoolean("deleted", false)) continue
+                val entity = item.toAnniversaryEntity()
+                if (entity.id.isNotEmpty() && entity.coupleId == coupleId) add(entity)
+            }
+        }
+        db.withTransaction {
+            dao.clearAnniversaries()
+            if (items.isNotEmpty()) dao.upsertAnniversaries(items)
+        }
+    }
+
+    /** 先 bootstrap 再按需拉时间线与纪念日；返回是否还没有情侣空间。 */
     suspend fun refreshAll(): Boolean {
         val needCouple = bootstrap()
         val session = dao.getSession()
         if (!needCouple && session?.coupleId != null) {
             refreshTimeline()
+            refreshAnniversaries()
         }
         return needCouple
     }
@@ -116,6 +138,7 @@ class SyncManager(
         val session = dao.getSession()
         if (session?.coupleId != null) {
             refreshTimeline()
+            refreshAnniversaries()
         }
     }
 
@@ -134,6 +157,27 @@ class SyncManager(
             ?: throw IllegalStateException("服务端返回数据异常")
         dao.upsertRecord(record)
         return record
+    }
+
+    suspend fun addAnniversary(title: String, date: String, repeatYearly: Boolean): AnniversaryEntity {
+        val id = UUID.randomUUID().toString()
+        val data = api.post(
+            "/anniversaries",
+            JSONObject()
+                .put("id", id)
+                .put("title", title)
+                .put("date", date)
+                .put("repeatYearly", repeatYearly)
+        )
+        val item = data.optJSONObject("anniversary")?.toAnniversaryEntity()
+            ?: throw IllegalStateException("服务端返回数据异常")
+        dao.upsertAnniversary(item)
+        return item
+    }
+
+    suspend fun deleteAnniversary(id: String) {
+        api.post("/anniversaries/delete", JSONObject().put("id", id))
+        dao.markAnniversaryDeleted(id, System.currentTimeMillis())
     }
 
     private suspend fun updateSession(transform: (SessionEntity) -> SessionEntity) {
@@ -159,3 +203,16 @@ private fun JSONObject.toRecordEntity(): RecordEntity {
         syncState = "SYNCED"
     )
 }
+
+private fun JSONObject.toAnniversaryEntity(): AnniversaryEntity = AnniversaryEntity(
+    id = str("_id").ifEmpty { str("id") },
+    coupleId = str("coupleId"),
+    ownerUid = str("ownerUid"),
+    title = str("title"),
+    date = str("date"),
+    repeatYearly = optBoolean("repeatYearly", false),
+    createdAt = optLong("createdAt", 0L),
+    updatedAt = optLong("updatedAt", 0L),
+    deleted = optBoolean("deleted", false),
+    deletedAt = if (isNull("deletedAt")) null else optLong("deletedAt", 0L)
+)

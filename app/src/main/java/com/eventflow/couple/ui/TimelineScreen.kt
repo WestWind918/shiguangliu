@@ -63,6 +63,7 @@ fun TimelineScreen(
     state: TimelineUiState,
     events: SharedFlow<String>,
     onRefresh: () -> Unit,
+    onOpenAnniversaries: () -> Unit,
     onDraftChange: (String) -> Unit,
     onMoodSelect: (String) -> Unit,
     onSend: () -> Unit,
@@ -108,6 +109,9 @@ fun TimelineScreen(
                         )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = onOpenAnniversaries) {
+                            Text("纪念日")
+                        }
                         TextButton(onClick = onRefresh, enabled = !state.refreshing) {
                             Text(if (state.refreshing) "刷新中…" else "刷新")
                         }

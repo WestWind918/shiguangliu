@@ -6,8 +6,10 @@ import androidx.lifecycle.viewModelScope
 import com.eventflow.couple.EventFlowApp
 import com.eventflow.couple.data.ApiException
 import com.eventflow.couple.data.toUserMessage
+import com.eventflow.couple.data.db.AnniversaryEntity
 import com.eventflow.couple.data.db.RecordEntity
 import com.eventflow.couple.data.db.SessionEntity
+import com.eventflow.couple.domain.AnniversaryMath
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -57,6 +59,14 @@ data class TimelineUiState(
     val mood: String = ""
 )
 
+data class AnniversaryUiState(
+    val title: String = "",
+    val date: String = "",
+    val repeatYearly: Boolean = false,
+    val saving: Boolean = false,
+    val error: String? = null
+)
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repo = (application as EventFlowApp).repository
@@ -66,6 +76,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.Eagerly, SessionState.Loading)
 
     val records: StateFlow<List<RecordEntity>> = repo.records
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val anniversaries: StateFlow<List<AnniversaryEntity>> = repo.anniversaries
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     private val _login = MutableStateFlow(LoginUiState())
@@ -79,6 +92,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _timeline = MutableStateFlow(TimelineUiState())
     val timeline: StateFlow<TimelineUiState> = _timeline.asStateFlow()
+
+    private val _anniversary = MutableStateFlow(AnniversaryUiState())
+    val anniversary: StateFlow<AnniversaryUiState> = _anniversary.asStateFlow()
 
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val events: SharedFlow<String> = _events.asSharedFlow()
@@ -95,6 +111,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _boot.value = BootUiState()
                     _pair.value = PairUiState()
                     _timeline.value = TimelineUiState()
+                    _anniversary.value = AnniversaryUiState()
                 }
             }
         }
@@ -276,7 +293,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _timeline.value = _timeline.value.copy(refreshing = true, offlineNotice = null)
             try {
-                repo.refreshTimeline()
+                repo.refreshAll()
                 _timeline.value = _timeline.value.copy(refreshing = false, offlineNotice = null)
             } catch (e: Throwable) {
                 if (e is ApiException && e.httpStatus == 401) {
@@ -313,6 +330,66 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _events.tryEmit("已记下这一刻")
             } catch (e: Throwable) {
                 _timeline.value = _timeline.value.copy(sending = false)
+                _events.tryEmit(e.toUserMessage())
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 纪念日
+    // ---------------------------------------------------------------------
+
+    fun updateAnniversaryTitle(value: String) {
+        if (value.length > 40) return
+        _anniversary.value = _anniversary.value.copy(title = value, error = null)
+    }
+
+    fun updateAnniversaryDate(value: String) {
+        val filtered = value.filter { it.isDigit() || it == '-' }.take(10)
+        _anniversary.value = _anniversary.value.copy(date = filtered, error = null)
+    }
+
+    fun toggleAnniversaryRepeat() {
+        _anniversary.value = _anniversary.value.copy(
+            repeatYearly = !_anniversary.value.repeatYearly,
+            error = null
+        )
+    }
+
+    fun addAnniversary() {
+        val state = _anniversary.value
+        val title = state.title.trim()
+        if (title.isEmpty()) {
+            _anniversary.value = state.copy(error = "先给这个日子起个名字吧")
+            return
+        }
+        val parsed = AnniversaryMath.parseDate(state.date)
+        if (parsed == null) {
+            _anniversary.value = state.copy(error = "日期格式应为 YYYY-MM-DD，例如 2026-12-25")
+            return
+        }
+        if (state.saving) return
+        viewModelScope.launch {
+            _anniversary.value = _anniversary.value.copy(saving = true, error = null)
+            try {
+                repo.addAnniversary(title, parsed.toString(), state.repeatYearly)
+                _anniversary.value = AnniversaryUiState()
+                _events.tryEmit("纪念日已添加")
+            } catch (e: Throwable) {
+                _anniversary.value = _anniversary.value.copy(
+                    saving = false,
+                    error = e.toUserMessage()
+                )
+            }
+        }
+    }
+
+    fun deleteAnniversary(id: String) {
+        viewModelScope.launch {
+            try {
+                repo.deleteAnniversary(id)
+                _events.tryEmit("纪念日已删除")
+            } catch (e: Throwable) {
                 _events.tryEmit(e.toUserMessage())
             }
         }
