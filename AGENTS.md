@@ -29,6 +29,8 @@
 ## 架构分层
 
 - 固定链路：`UI → ViewModel → Repository → Room`。Room 是本地唯一事实来源；UI 只观察 Room，不直接调 HTTP 或 DAO。
+- 首页（M8）为底部双 Tab「时间线 / 纪念日」+ `HorizontalPager` 并列滑动，不得再改回二级页/返回按钮；纪念日页顶部主卡与桌面小组件都只读 Room 派生数据。
+- 桌面小组件只读 `widget/WidgetSnapshotStore` 的 SharedPreferences 快照（ViewModel 在数据变化时写入），不联网、不直接打开 Room。
 - 同步层独立（WorkManager + 手动下拉刷新），是唯一允许发业务 HTTP 请求的模块；Repository 不做「有时本地、有时远端」的分支。
 - 接口统一返回 `{ "ok": true, "data": ... }` 或 `{ "ok": false, "code": "...", "message": "..." }`。
 
@@ -47,6 +49,7 @@
 - `records`、`anniversaries` 追加式、只允许作者本人改删（服务端校验 `authorUid/ownerUid == 当前 uid`），另一方只读；纪念日创建者拥有。
 - 邀请码：服务端生成 ≥8 位随机码，只存 SHA-256 哈希，不存明文；24 小时过期，一次性核销，成员上限 2。
 - 一个 uid 只能属于一个情侣空间。新增集合/字段前先问用户并同步更新方案。
+- `anniversaries.kind`（M8，`TOGETHER/BIRTHDAY/COUNTDOWN/OTHER`，旧数据默认 `OTHER`）：`TOGETHER`（在一起起始日）每空间仅 1 条（服务端 409 `TOGETHER_EXISTS`）；`repeatYearly` 由服务端按 kind 归一化（在一起/生日按年，倒计时一次性）。里程碑（满月/每 30 天/100 天/520 天/周年）与「第 N 个生日」全部由起始日客户端本地推导，**不得落库成额外记录**；日期类逻辑放 `domain/` 纯函数并补 JUnit。
 
 ## 鉴权与登录
 
@@ -63,7 +66,8 @@
 ## 安全
 
 - 照片放云存储，私有读 + 限时链接（有效期 ≤ 2 小时），库里只存 fileID；非本空间文件不得签发链接。
-- 导出 JSON + 原图 + 清单 + `schemaVersion`；导出包不得包含 token/密钥。
+- 导出 JSON + 原图 + 清单 + `schemaVersion`（M8 起为 2，纪念日带 `kind`，`tools/verify_export_package.py` 已同步）；导出包不得包含 token/密钥。
+- 本地提醒（M8）：WorkManager 每日约 09:00 跑 `ReminderWorker`，规则在 `domain/ReminderMath`（当天 + 提前 1 天；同一天同事件按本地 SharedPreferences 去重），不接服务端推送；Android 13+ 需 `POST_NOTIFICATIONS`，拒绝时静默跳过。
 - 不部署任何回显请求头/环境变量的调试接口。
 
 ## 开发流程
