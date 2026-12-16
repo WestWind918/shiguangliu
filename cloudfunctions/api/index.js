@@ -1107,6 +1107,10 @@ async function handleWhisperDelete(user, body) {
   if (existing.deleted) {
     return { id, deleted: true, alreadyDeleted: true };
   }
+  // 已拆封（收件人已 open）后不能再删：留下的是「留痕」，未拆封才允许撤回
+  if (existing.openedAt !== undefined && existing.openedAt !== null) {
+    throw new ApiError(409, 'WHISPER_OPENED', 'TA 已经拆阅了，这封悄悄话不能删除');
+  }
   const now = Date.now();
   await db
     .collection('whispers')

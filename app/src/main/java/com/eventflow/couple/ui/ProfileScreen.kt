@@ -678,7 +678,7 @@ private fun WhisperScreen(
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
             title = { Text("删除这封悄悄话？") },
-            text = { Text("删除后会留下一条「已删除」的标记：你这边还能看到这封悄悄话的原文和图片，TA 那边只显示「发送了一条悄悄话 · 已删除」，看不到内容。") },
+            text = { Text("只有 TA 还没拆之前才能删除。删除后会留下一条「已删除」的标记：你这边还能看到原文和图片，TA 那边只显示「发送了一条悄悄话 · 已删除」，看不到内容；TA 拆阅过之后就不能再删了。") },
             confirmButton = {
                 TextButton(onClick = {
                     pendingDelete = null
@@ -942,7 +942,7 @@ private fun MyWhisperCard(
                                 "已删除 · TA 还没拆到，只有你还看得到这封信"
                             }
                             item.openedAt != null -> "TA 已拆阅 · ${formatWhisperTime(item.openedAt)}"
-                            else -> "TA 还没拆 · ${formatWhisperTime(item.unlockAt)} 之后可拆"
+                            else -> "TA 还没拆 · ${formatWhisperTime(item.unlockAt)} 之后可拆，之前可删"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = when {
@@ -952,8 +952,15 @@ private fun MyWhisperCard(
                         }
                     )
                 }
-                if (!item.deleted) {
-                    TextButton(onClick = onDeleteRequest, enabled = !deleting) {
+                when {
+                    item.deleted -> Unit
+                    // 已拆封不能删（服务端同样校验）；只有还没被拆开的才给删除
+                    item.openedAt != null -> Text(
+                        text = "已拆阅，不能删除",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    else -> TextButton(onClick = onDeleteRequest, enabled = !deleting) {
                         Text(
                             text = if (deleting) "删除中…" else "删除",
                             color = MaterialTheme.colorScheme.error,
