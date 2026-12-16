@@ -1,6 +1,7 @@
 package com.eventflow.couple.ui
 
 import android.app.Application
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -781,10 +782,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // 我的：头像 / 名片背景 / 对 TA 的称呼（M9）
     // ---------------------------------------------------------------------
 
-    /** 换头像或名片背景：压缩 ≤1.9MB → 上传云存储 → profile 记 fileId。 */
-    fun updateProfileImage(uri: Uri, avatar: Boolean) {
+    /** 换头像或名片背景（已裁剪好的位图）：压缩 ≤1.9MB → 上传云存储 → profile 记 fileId。 */
+    fun updateProfileImage(bitmap: Bitmap, avatar: Boolean) {
         val state = _profile.value
-        if (state.uploadingAvatar || state.uploadingBackground) return
+        if (state.uploadingAvatar || state.uploadingBackground) {
+            if (!bitmap.isRecycled) bitmap.recycle()
+            return
+        }
         val app = getApplication<Application>()
         viewModelScope.launch {
             _profile.value = if (avatar) {
@@ -794,7 +798,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             try {
                 val bytes = withContext(Dispatchers.IO) {
-                    ImageCompressor.compressToJpeg(app, uri)
+                    try {
+                        ImageCompressor.compressBitmap(bitmap)
+                    } finally {
+                        if (!bitmap.isRecycled) bitmap.recycle()
+                    }
                 }
                 val fileId = repo.uploadPhoto(bytes)
                 repo.updateProfile(

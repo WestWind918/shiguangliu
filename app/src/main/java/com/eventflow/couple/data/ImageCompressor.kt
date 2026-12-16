@@ -22,34 +22,43 @@ object ImageCompressor {
     private const val SERVER_MAX_BYTES = 2 * 1024 * 1024
 
     fun compressToJpeg(context: Context, uri: Uri): ByteArray {
-        val bitmap = decodeScaled(context.contentResolver, uri)
-        try {
-            var quality = 85
-            var out = encode(bitmap, quality)
-            while (out.size() > TARGET_MAX_BYTES && quality > 25) {
-                quality -= 10
-                out = encode(bitmap, quality)
-            }
-            if (out.size() > TARGET_MAX_BYTES) {
-                val scaled = Bitmap.createScaledBitmap(
-                    bitmap,
-                    (bitmap.width * 0.7f).roundToInt().coerceAtLeast(1),
-                    (bitmap.height * 0.7f).roundToInt().coerceAtLeast(1),
-                    true
-                )
-                try {
-                    out = encode(scaled, 70)
-                } finally {
-                    if (scaled !== bitmap) scaled.recycle()
-                }
-            }
-            if (out.size() > SERVER_MAX_BYTES) {
-                throw IOException("照片压缩后仍超过 2MB，请换一张更小的图")
-            }
-            return out.toByteArray()
+        val bitmap = decodeScaled(context.contentResolver, uri, MAX_DIMENSION)
+        return try {
+            compressBitmap(bitmap)
         } finally {
             bitmap.recycle()
         }
+    }
+
+    /** 给裁剪界面用的预览图：最长边不超过 1600px，EXIF 已摆正。 */
+    fun decodeForCrop(context: Context, uri: Uri): Bitmap =
+        decodeScaled(context.contentResolver, uri, MAX_DIMENSION)
+
+    /** 把已经裁好的 Bitmap 压成 ≤1.9MB 的 JPEG（不回收传入的 bitmap，由调用方负责）。 */
+    fun compressBitmap(bitmap: Bitmap): ByteArray {
+        var quality = 85
+        var out = encode(bitmap, quality)
+        while (out.size() > TARGET_MAX_BYTES && quality > 25) {
+            quality -= 10
+            out = encode(bitmap, quality)
+        }
+        if (out.size() > TARGET_MAX_BYTES) {
+            val scaled = Bitmap.createScaledBitmap(
+                bitmap,
+                (bitmap.width * 0.7f).roundToInt().coerceAtLeast(1),
+                (bitmap.height * 0.7f).roundToInt().coerceAtLeast(1),
+                true
+            )
+            try {
+                out = encode(scaled, 70)
+            } finally {
+                if (scaled !== bitmap) scaled.recycle()
+            }
+        }
+        if (out.size() > SERVER_MAX_BYTES) {
+            throw IOException("照片压缩后仍超过 2MB，请换一张更小的图")
+        }
+        return out.toByteArray()
     }
 
     private fun encode(bitmap: Bitmap, quality: Int): ByteArrayOutputStream {
@@ -58,7 +67,7 @@ object ImageCompressor {
         return out
     }
 
-    private fun decodeScaled(resolver: ContentResolver, uri: Uri): Bitmap {
+    private fun decodeScaled(resolver: ContentResolver, uri: Uri, maxDimension: Int): Bitmap {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val source = ImageDecoder.createSource(resolver, uri)
             return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
@@ -66,8 +75,8 @@ object ImageCompressor {
                 val width = info.size.width
                 val height = info.size.height
                 val longest = maxOf(width, height)
-                if (longest > MAX_DIMENSION) {
-                    val scale = MAX_DIMENSION.toFloat() / longest
+                if (longest > maxDimension) {
+                    val scale = maxDimension.toFloat() / longest
                     decoder.setTargetSize(
                         (width * scale).roundToInt().coerceAtLeast(1),
                         (height * scale).roundToInt().coerceAtLeast(1)
@@ -82,7 +91,7 @@ object ImageCompressor {
             throw IOException("读取图片失败")
         }
         var sample = 1
-        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > MAX_DIMENSION) {
+        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > maxDimension) {
             sample *= 2
         }
         val options = BitmapFactory.Options().apply { inSampleSize = sample }

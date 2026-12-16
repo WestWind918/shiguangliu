@@ -2,6 +2,7 @@ package com.eventflow.couple.ui
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.BackHandler
@@ -83,8 +84,8 @@ fun HomeScreen(
     onAnniversaryRepeatToggle: () -> Unit,
     onAnniversaryAdd: () -> Unit,
     onAnniversaryDelete: (String) -> Unit,
-    onUploadAvatar: (Uri) -> Unit,
-    onUploadBackground: (Uri) -> Unit,
+    onUploadAvatar: (Bitmap) -> Unit,
+    onUploadBackground: (Bitmap) -> Unit,
     onSaveNickname: (String) -> Unit,
     onRefreshWhispers: () -> Unit,
     onOpenWhisper: (String) -> Unit,

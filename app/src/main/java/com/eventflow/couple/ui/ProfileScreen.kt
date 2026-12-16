@@ -1,13 +1,13 @@
 package com.eventflow.couple.ui
 
-import android.net.Uri
+import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -53,6 +54,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -105,8 +107,9 @@ private fun rememberNowTick(): Long {
 }
 
 /**
- * 「我的」页（M9）：个人名片（头像 + 背景图可换）+ 对 TA 的称呼（仅自己可见）
- * + 隐蔽的悄悄话入口 + 导出数据 / 退出登录。
+ * 「我的」页（M9，v2.6 改版）：封面名片占上半屏并顶到状态栏，
+ * 头像 / 背景先框选裁剪再上传；「对 TA 的称呼」（仅自己可见）+ 导出 / 退出；
+ * 悄悄话收成右下角悬浮信封按钮，对方写了还没拆时在信封右上角挂一颗红心。
  */
 @Composable
 fun ProfileScreen(
@@ -117,8 +120,8 @@ fun ProfileScreen(
     profileState: ProfileUiState,
     whisperState: WhisperUiState,
     exporting: Boolean,
-    onUploadAvatar: (Uri) -> Unit,
-    onUploadBackground: (Uri) -> Unit,
+    onUploadAvatar: (Bitmap) -> Unit,
+    onUploadBackground: (Bitmap) -> Unit,
     onSaveNickname: (String) -> Unit,
     onPhotosNeeded: (List<String>) -> Unit,
     onPhotoExpired: (String) -> Unit,
@@ -131,7 +134,7 @@ fun ProfileScreen(
     onWhisperPresetSelect: (Int) -> Unit,
     onWhisperCustomDateChange: (String) -> Unit,
     onWhisperCustomTimeChange: (String) -> Unit,
-    onWhisperPickPhoto: (Uri) -> Unit,
+    onWhisperPickPhoto: (android.net.Uri) -> Unit,
     onWhisperRemovePhoto: () -> Unit,
     onSubmitWhisper: () -> Unit,
     onResetWhisperForm: () -> Unit
@@ -140,22 +143,37 @@ fun ProfileScreen(
     val myUid = session.uid
     val me = profiles.firstOrNull { it.uid == myUid }
     val partnerNickname = session.partnerNickname
-    val partnerLabel = partnerNickname.ifBlank { "TA" }
     val unopenedIncoming = whispers.count { it.authorUid != myUid && !it.opened }
 
     var showWhispers by rememberSaveable { mutableStateOf(false) }
     var showWriting by rememberSaveable { mutableStateOf(false) }
     var showNicknameDialog by remember { mutableStateOf(false) }
     var showLogoutConfirm by remember { mutableStateOf(false) }
+    var cropRequest by remember { mutableStateOf<CropRequest?>(null) }
+
+    val configuration = LocalConfiguration.current
+    val coverHeightDp = configuration.screenHeightDp * 0.5f
+    val coverAspect = configuration.screenWidthDp.toFloat() / coverHeightDp.coerceAtLeast(1f)
 
     val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) onUploadAvatar(uri)
+        if (uri != null) cropRequest = CropRequest(uri, aspect = 1f, avatar = true)
     }
     val backgroundPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) onUploadBackground(uri)
+        if (uri != null) cropRequest = CropRequest(uri, aspect = coverAspect, avatar = false)
     }
     val whisperPhotoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) onWhisperPickPhoto(uri)
+    }
+
+    cropRequest?.let { req ->
+        ImageCropDialog(
+            request = req,
+            onCancel = { cropRequest = null },
+            onDone = { cropped ->
+                cropRequest = null
+                if (req.avatar) onUploadAvatar(cropped) else onUploadBackground(cropped)
+            }
+        )
     }
 
     // 头像 / 名片背景 / 悄悄话图片的限时链接
@@ -227,55 +245,32 @@ fun ProfileScreen(
             onPhotoExpired = onPhotoExpired
         )
     } else {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .imePadding()
-        ) {
-            Surface(color = MaterialTheme.colorScheme.background) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text(
-                            text = "我的",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Text(
-                            text = "头像、名片与只属于你们的小角落",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
+        val bgFileId = me?.backgroundFileId.orEmpty()
+        val bgUrl = if (bgFileId.isBlank()) null else photoUrls[bgFileId]
+        val hasAvatar = !me?.avatarFileId.isNullOrBlank()
+        val hasBackground = bgFileId.isNotBlank()
+        val uploadingAny = profileState.uploadingAvatar || profileState.uploadingBackground
 
+        Box(modifier = Modifier.fillMaxSize()) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .imePadding()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp)
             ) {
-                Spacer(Modifier.height(6.dp))
-                // 个人名片：背景图 + 头像（点哪里都能换）
-                val bgFileId = me?.backgroundFileId.orEmpty()
-                val bgUrl = if (bgFileId.isBlank()) null else photoUrls[bgFileId]
+                // 个人名片：占上半屏，一直顶到屏幕最上沿（状态栏下方也铺满）
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(200.dp)
-                        .clip(RoundedCornerShape(26.dp))
-                        .clickable {
-                            if (!profileState.uploadingAvatar && !profileState.uploadingBackground) {
-                                backgroundPicker.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
-                            }
+                        .height(coverHeightDp.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            enabled = !uploadingAny
+                        ) {
+                            backgroundPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
                         }
                 ) {
                     if (bgUrl != null) {
@@ -305,222 +300,201 @@ fun ProfileScreen(
                             .fillMaxSize()
                             .background(
                                 Brush.verticalGradient(
-                                    listOf(Color.Transparent, Color(0x77000000))
+                                    listOf(
+                                        Color(0x22000000),
+                                        Color.Transparent,
+                                        Color(0x33000000),
+                                        Color(0xCC000000)
+                                    )
                                 )
                             )
                     )
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
-                            .padding(16.dp)
+                            .padding(start = 20.dp, end = 20.dp, bottom = 22.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(contentAlignment = Alignment.Center) {
-                                MemberAvatar(
-                                    fileId = me?.avatarFileId.orEmpty(),
-                                    photoUrls = photoUrls,
-                                    isMine = true,
-                                    size = 64.dp,
-                                    modifier = Modifier.clickable {
-                                        if (!profileState.uploadingAvatar && !profileState.uploadingBackground) {
-                                            avatarPicker.launch(
-                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                            )
-                                        }
-                                    },
-                                    onPhotoExpired = onPhotoExpired
-                                )
-                                if (profileState.uploadingAvatar || profileState.uploadingBackground) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(64.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(0x66000000)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(20.dp),
-                                            color = Color.White,
-                                            strokeWidth = 2.dp
-                                        )
-                                    }
-                                }
-                            }
+                            MemberAvatar(
+                                fileId = me?.avatarFileId.orEmpty(),
+                                photoUrls = photoUrls,
+                                isMine = true,
+                                size = 76.dp,
+                                modifier = Modifier.clickable(enabled = !uploadingAny) {
+                                    avatarPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                onPhotoExpired = onPhotoExpired
+                            )
                             Spacer(Modifier.size(14.dp))
                             Column {
                                 Text(
                                     text = "我",
-                                    style = MaterialTheme.typography.titleMedium,
+                                    style = MaterialTheme.typography.titleLarge,
                                     fontWeight = FontWeight.SemiBold,
                                     color = Color.White
                                 )
-                                Text(
-                                    text = when {
-                                        profileState.uploadingAvatar -> "头像上传中…"
-                                        profileState.uploadingBackground -> "名片背景上传中…"
-                                        else -> "点头像或背景，换一张"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White.copy(alpha = 0.82f)
-                                )
+                                // 头像和背景都换过、且不在上传中就收起操作提示
+                                if (uploadingAny || !hasAvatar || !hasBackground) {
+                                    Text(
+                                        text = when {
+                                            profileState.uploadingAvatar -> "头像上传中…"
+                                            profileState.uploadingBackground -> "名片背景上传中…"
+                                            else -> "点头像或背景，换一张"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.85f)
+                                    )
+                                }
                             }
+                        }
+                    }
+                    if (uploadingAny) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color(0x44000000)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(24.dp),
+                                color = Color.White,
+                                strokeWidth = 2.dp
+                            )
                         }
                     }
                 }
 
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(18.dp))
 
-                // 悄悄话入口：低调一行，带未拆数量小红点
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    shadowElevation = 1.dp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            showWhispers = true
-                            showWriting = false
-                            onRefreshWhispers()
-                        }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                // 称呼 / 导出 / 退出
+                Column(modifier = Modifier.padding(horizontal = 20.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        shadowElevation = 1.dp,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primaryContainer),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_mail),
-                                contentDescription = "悄悄话",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        Spacer(Modifier.size(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "悄悄话",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "想说的话先封着，到点才拆",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        if (unopenedIncoming > 0) {
-                            Box(
+                        Column {
+                            Row(
                                 modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.error)
-                                    .padding(horizontal = 7.dp, vertical = 2.dp),
-                                contentAlignment = Alignment.Center
+                                    .fillMaxWidth()
+                                    .clickable { showNicknameDialog = true }
+                                    .padding(horizontal = 16.dp, vertical = 15.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "对 TA 的称呼",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "只有你自己能看到，对方看不到",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                                 Text(
-                                    text = unopenedIncoming.toString(),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onError
+                                    text = if (partnerNickname.isBlank()) "未设置" else partnerNickname,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
                                 )
                             }
-                            Spacer(Modifier.size(6.dp))
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(enabled = !exporting) { onExport() }
+                                    .padding(horizontal = 16.dp, vertical = 15.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "导出数据",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "把记录、纪念日与原图打包到系统下载目录（自己留档用）",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Text(
+                                    text = if (exporting) "导出中…" else "导出",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { showLogoutConfirm = true }
+                                    .padding(horizontal = 16.dp, vertical = 15.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "退出登录",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
                         }
-                        Text(
-                            text = "›",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    Spacer(Modifier.height(96.dp))
+                }
+            }
+
+            // 悄悄话入口：右下角悬浮信封；对方写了还没拆时右上角挂红心
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 20.dp, bottom = 18.dp)
+            ) {
+                Surface(
+                    onClick = {
+                        showWhispers = true
+                        showWriting = false
+                        onRefreshWhispers()
+                    },
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    shadowElevation = 6.dp,
+                    modifier = Modifier.size(56.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_mail),
+                            contentDescription = "悄悄话",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(24.dp)
                         )
                     }
                 }
-
-                Spacer(Modifier.height(12.dp))
-
-                // 称呼 / 导出 / 退出
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    shadowElevation = 1.dp,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { showNicknameDialog = true }
-                                .padding(horizontal = 16.dp, vertical = 15.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "对 TA 的称呼",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "只有你自己能看到，对方看不到",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Text(
-                                text = if (partnerNickname.isBlank()) "未设置" else partnerNickname,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable(enabled = !exporting) { onExport() }
-                                .padding(horizontal = 16.dp, vertical = 15.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "导出数据",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "把记录、纪念日与原图打包到系统下载目录（自己留档用）",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Text(
-                                text = if (exporting) "导出中…" else "导出",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { showLogoutConfirm = true }
-                                .padding(horizontal = 16.dp, vertical = 15.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "退出登录",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.error
-                            )
-                        }
+                if (unopenedIncoming > 0) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .offset(x = 4.dp, y = (-4).dp)
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.error),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_heart),
+                            contentDescription = "TA 写了悄悄话",
+                            tint = Color.White,
+                            modifier = Modifier.size(11.dp)
+                        )
                     }
                 }
-
-                Spacer(Modifier.height(24.dp))
             }
         }
     }
