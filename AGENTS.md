@@ -31,6 +31,7 @@
 - 固定链路：`UI → ViewModel → Repository → Room`。Room 是本地唯一事实来源；UI 只观察 Room，不直接调 HTTP 或 DAO。
 - 首页（M8/M9）为底部三 Tab「时间线 / 纪念日 / 我的」+ `HorizontalPager` 并列滑动，不得再改回二级页/返回按钮；纪念日页顶部主卡与桌面小组件都只读 Room 派生数据；时间线作者标识用 `MemberAvatar`（fileId 作 Coil 缓存键）+ 称呼（本人「我」，对方显示 `session.partnerNickname`，空则「TA」），未设置头像用暖色爱心兜底。
 - HomeScreen 的 Scaffold 必须 `contentWindowInsets = WindowInsets(0)`（页头自己做 `statusBarsPadding`，否则顶部双倍状态栏空白）；纪念日新增表单默认收起（`AnniversaryUiState.formOpen=false`），由「＋ 新增纪念日」按钮展开；时间线情绪标签固定 `甜甜/想念/委屈` 三个。
+- 「我的」页（v2.6）：名片封面占上半屏并顶到状态栏（无页头标题/介绍文字），封面左下放 76dp `MemberAvatar` +「我」，「点头像或背景，换一张」仅在头像或背景缺失或上传中显示；头像/名片背景选图后必须先走 `ImageCropDialog` 裁剪（头像 1:1、背景按上半屏比例）再上传，不得直接传原图；悄悄话入口是第三栏右下角 56dp 圆形悬浮信封（`ic_mail`），有未拆的对方悄悄话时在信封右上角挂 20dp 红色爱心角标（`ic_heart`），不显示数字、不新增整行卡片。
 - 桌面小组件只读 `widget/WidgetSnapshotStore` 的 SharedPreferences 快照（ViewModel 在数据变化时写入），不联网、不直接打开 Room。
 - 同步层独立（WorkManager + 手动下拉刷新），是唯一允许发业务 HTTP 请求的模块；Repository 不做「有时本地、有时远端」的分支。
 - 接口统一返回 `{ "ok": true, "data": ... }` 或 `{ "ok": false, "code": "...", "message": "..." }`。
