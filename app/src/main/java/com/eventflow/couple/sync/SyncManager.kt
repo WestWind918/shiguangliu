@@ -434,6 +434,34 @@ class SyncManager(
         return item
     }
 
+    /** 修改自己创建的记录正文/情绪（照片列表保持原样），走原有幂等 upsert 接口。 */
+    suspend fun updateRecord(record: RecordEntity, content: String, mood: String): RecordEntity {
+        val photoIds = parsePhotoIds(record.photoFileIdsJson)
+        val data = api.post(
+            "/records",
+            JSONObject()
+                .put("id", record.id)
+                .put("content", content)
+                .put("mood", mood)
+                .put("date", record.date)
+                .put("photoFileIds", JSONArray(photoIds))
+        )
+        val server = data.optJSONObject("record")?.toRecordEntity()
+        val updated = if (server != null && server.id == record.id) {
+            server.copy(syncState = RecordSyncState.SYNCED, photoFileIdsJson = JSONArray(photoIds).toString())
+        } else {
+            record.copy(content = content, mood = mood, updatedAt = System.currentTimeMillis())
+        }
+        dao.upsertRecord(updated)
+        return updated
+    }
+
+    /** 删除自己创建的记录（服务端软删；本地直接移除，避免残留）。 */
+    suspend fun deleteRecord(id: String) {
+        api.post("/records/delete", JSONObject().put("id", id))
+        dao.deleteRecord(id)
+    }
+
     suspend fun deleteAnniversary(id: String) {
         api.post("/anniversaries/delete", JSONObject().put("id", id))
         dao.markAnniversaryDeleted(id, System.currentTimeMillis())

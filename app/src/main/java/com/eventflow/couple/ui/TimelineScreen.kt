@@ -5,6 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,6 +26,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -90,9 +92,16 @@ fun TimelineScreen(
     onPickPhoto: (Uri) -> Unit,
     onRemovePhoto: () -> Unit,
     onPhotosNeeded: (List<String>) -> Unit,
-    onPhotoExpired: (String) -> Unit
+    onPhotoExpired: (String) -> Unit,
+    onEditRecord: (RecordEntity) -> Unit,
+    onUpdateEditDraft: (String) -> Unit,
+    onUpdateEditMood: (String) -> Unit,
+    onSaveEditRecord: () -> Unit,
+    onCancelEditRecord: () -> Unit,
+    onDeleteRecord: (String) -> Unit
 ) {
     val profileByUid = remember(profiles) { profiles.associateBy { it.uid } }
+    var pendingDelete by remember { mutableStateOf<RecordEntity?>(null) }
     val today = rememberToday()
     // 那年今日：往年同月同日写下的记录（纯本地 Room 推导，不联网）
     val onThisDay = remember(records, today) {
@@ -239,6 +248,9 @@ fun TimelineScreen(
                                 avatarFileId = profileByUid[record.authorUid]?.avatarFileId.orEmpty(),
                                 photoUrls = photoUrls,
                                 onPhotoExpired = onPhotoExpired,
+                                deleting = state.deletingRecordId == record.id,
+                                onEdit = { onEditRecord(record) },
+                                onDeleteRequest = { pendingDelete = record },
                                 modifier = Modifier.animateItem()
                             )
                         }
@@ -260,6 +272,100 @@ fun TimelineScreen(
         )
     }
 
+    val editing = state.editingId?.let { id -> records.firstOrNull { it.id == id } }
+    if (state.editingId != null && editing != null) {
+        val hasPhoto = parsePhotoIds(editing.photoFileIdsJson).isNotEmpty()
+        AlertDialog(
+            onDismissRequest = { if (!state.editSaving) onCancelEditRecord() },
+            title = { Text("编辑记录") },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = state.editDraft,
+                        onValueChange = onUpdateEditDraft,
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = { Text("想补充或修改的话…") },
+                        maxLines = 6,
+                        enabled = !state.editSaving,
+                        shape = RoundedCornerShape(14.dp),
+                        textStyle = MaterialTheme.typography.bodyMedium
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "心情",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        MOODS.forEach { mood ->
+                            FilterChip(
+                                selected = state.editMood == mood,
+                                onClick = { onUpdateEditMood(mood) },
+                                label = { Text(mood, style = MaterialTheme.typography.labelMedium) },
+                                shape = RoundedCornerShape(50),
+                                enabled = !state.editSaving,
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            )
+                        }
+                    }
+                    if (hasPhoto) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "这条记录带照片，编辑时照片保持不变（如需换图可删除后重新记录）。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    state.editError?.let { err ->
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = onSaveEditRecord,
+                    enabled = !state.editSaving
+                ) {
+                    Text(if (state.editSaving) "保存中…" else "保存")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = onCancelEditRecord,
+                    enabled = !state.editSaving
+                ) { Text("取消") }
+            }
+        )
+    }
+
+    pendingDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("删除这条记录？") },
+            text = { Text("删除后你们两个人的时间线里都看不到这条记录了，也无法恢复。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    val id = target.id
+                    pendingDelete = null
+                    onDeleteRecord(id)
+                }) {
+                    Text("删除", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) { Text("取消") }
+            }
+        )
+    }
 }
 
 /**
@@ -414,6 +520,9 @@ private fun RecordCard(
     avatarFileId: String,
     photoUrls: Map<String, String>,
     onPhotoExpired: (String) -> Unit,
+    deleting: Boolean,
+    onEdit: () -> Unit,
+    onDeleteRequest: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -537,16 +646,37 @@ private fun RecordCard(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.outline
                     )
-                    if (record.syncState != RecordSyncState.SYNCED) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.errorContainer,
-                            shape = RoundedCornerShape(50)
-                        ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (record.syncState != RecordSyncState.SYNCED) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                shape = RoundedCornerShape(50)
+                            ) {
+                                Text(
+                                    text = if (record.syncState == RecordSyncState.PENDING) "同步中" else "待同步",
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            }
+                        }
+                        // 仅本人创建的已同步记录可编辑/删除（服务端同样只放行作者）
+                        if (isMine && record.syncState == RecordSyncState.SYNCED) {
                             Text(
-                                text = if (record.syncState == RecordSyncState.PENDING) "同步中" else "待同步",
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                                text = "编辑",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onErrorContainer
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .clickable(enabled = !deleting, onClick = onEdit)
+                                    .padding(start = 10.dp, top = 4.dp, bottom = 4.dp)
+                            )
+                            Text(
+                                text = if (deleting) "删除中…" else "删除",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier
+                                    .clickable(enabled = !deleting, onClick = onDeleteRequest)
+                                    .padding(start = 12.dp, top = 4.dp, bottom = 4.dp, end = 2.dp)
                             )
                         }
                     }

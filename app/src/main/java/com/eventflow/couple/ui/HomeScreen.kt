@@ -1,10 +1,9 @@
 package com.eventflow.couple.ui
 
 import android.Manifest
-import android.content.pm.PackageManager
 import android.graphics.Bitmap
-import android.net.Uri
 import android.os.Build
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -21,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -31,23 +31,31 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.eventflow.couple.R
 import com.eventflow.couple.data.db.AnniversaryEntity
 import com.eventflow.couple.data.db.MemberProfileEntity
 import com.eventflow.couple.data.db.RecordEntity
 import com.eventflow.couple.data.db.SessionEntity
 import com.eventflow.couple.data.db.WhisperEntity
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
 
@@ -105,7 +113,13 @@ fun HomeScreen(
     onWhisperPickPhoto: (Uri) -> Unit,
     onWhisperRemovePhoto: () -> Unit,
     onSubmitWhisper: () -> Unit,
-    onResetWhisperForm: () -> Unit
+    onResetWhisperForm: () -> Unit,
+    onEditRecord: (RecordEntity) -> Unit,
+    onUpdateEditDraft: (String) -> Unit,
+    onUpdateEditMood: (String) -> Unit,
+    onSaveEditRecord: () -> Unit,
+    onCancelEditRecord: () -> Unit,
+    onDeleteRecord: (String) -> Unit
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -116,8 +130,22 @@ fun HomeScreen(
     // 输入法弹出时隐藏底部 Tab（微信同款行为），给输入区让位
     val imeVisible = WindowInsets.isImeVisible
 
-    // 进入主页后拉一次最新数据（时间线 + 纪念日）
-    LaunchedEffect(session.coupleId) { onRefresh() }
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    // 前台自动刷新（v4.0）：进入/回到前台立刻拉一次，之后每 60s 轮询；
+    // 退后台自动暂停（repeatOnLifecycle RESUMED），避免无意义耗电与请求。
+    LaunchedEffect(lifecycleOwner, session.coupleId) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            onRefresh()
+            onRefreshWhispers()
+            while (true) {
+                delay(60_000)
+                onRefresh()
+                onRefreshWhispers()
+            }
+        }
+    }
 
     // 切到「我的」页时静默刷新悄悄话，让信封角标与「已删除」留痕保持最新
     LaunchedEffect(pagerState.currentPage) {
@@ -138,18 +166,53 @@ fun HomeScreen(
         onPageRequestConsumed()
     }
 
-    // Android 13+ 通知权限（拒绝也不影响 App 其他功能，只是收不到本地纪念日提醒）
-    val context = LocalContext.current
+    // 通知权限说明（v4.0）：Android 13+ 首次进入时先说清用途再申请，拒绝也不影响其他功能；
+    // 若之前已说明过则不再重复弹窗，可在「我的」页的通知提醒入口随时去系统设置调整。
+    var notifGranted by remember { mutableStateOf(UiPrefs.hasNotificationPermission(context)) }
+    var showNotifDialog by remember { mutableStateOf(false) }
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { }
-    LaunchedEffect(Unit) {
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
-            != PackageManager.PERMISSION_GRANTED
-        ) {
-            permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+    ) { granted -> notifGranted = granted }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                notifGranted = UiPrefs.hasNotificationPermission(context)
+            }
         }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(Unit) {
+        if (!notifGranted && !UiPrefs.wasNotifPromptShown(context)) {
+            UiPrefs.setNotifPromptShown(context)
+            showNotifDialog = true
+        }
+    }
+    if (showNotifDialog) {
+        AlertDialog(
+            onDismissRequest = { showNotifDialog = false },
+            title = { Text("开启纪念日提醒？") },
+            text = {
+                Text(
+                    "时光流会在生日、在一起里程碑和约定当天（以及提前一天）发一条本地通知提醒你。\n\n" +
+                        "通知只在你手机本地生成，不会上传到服务器；不同意也不影响记录、纪念日等任何其他功能。\n\n" +
+                        "如果系统把通知关掉或忽略，提醒可能会晚到或收不到，你可以之后随时在「我的」页重新开启。"
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showNotifDialog = false
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } else {
+                        UiPrefs.openNotificationSettings(context)
+                    }
+                }) { Text("去开启") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNotifDialog = false }) { Text("暂不开启") }
+            }
+        )
     }
 
     BackHandler(enabled = pagerState.currentPage != 0) {
@@ -226,7 +289,13 @@ fun HomeScreen(
                         onPickPhoto = onPickPhoto,
                         onRemovePhoto = onRemovePhoto,
                         onPhotosNeeded = onPhotosNeeded,
-                        onPhotoExpired = onPhotoExpired
+                        onPhotoExpired = onPhotoExpired,
+                        onEditRecord = onEditRecord,
+                        onUpdateEditDraft = onUpdateEditDraft,
+                        onUpdateEditMood = onUpdateEditMood,
+                        onSaveEditRecord = onSaveEditRecord,
+                        onCancelEditRecord = onCancelEditRecord,
+                        onDeleteRecord = onDeleteRecord
                     )
                     1 -> AnniversaryScreen(
                         session = session,

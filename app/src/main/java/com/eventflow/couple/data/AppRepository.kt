@@ -53,6 +53,11 @@ class AppRepository(
 
     suspend fun retryPendingRecords(): PendingSyncResult = sync.retryPending()
 
+    suspend fun updateRecord(record: RecordEntity, content: String, mood: String): RecordEntity =
+        sync.updateRecord(record, content, mood)
+
+    suspend fun deleteRecord(id: String) = sync.deleteRecord(id)
+
     suspend fun uploadPhoto(jpegBytes: ByteArray): String = sync.uploadPhoto(jpegBytes)
 
     suspend fun photoDownloadUrls(fileIds: List<String>): Map<String, String> =

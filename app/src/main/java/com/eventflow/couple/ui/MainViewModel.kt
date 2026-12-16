@@ -84,7 +84,14 @@ data class TimelineUiState(
     val attachedFileId: String? = null,
     val attachedPreviewUri: String? = null,
     val draft: String = "",
-    val mood: String = ""
+    val mood: String = "",
+    /** 正在编辑的记录（仅自己的记录可编辑/删除）；为空表示没有打开编辑框 */
+    val editingId: String? = null,
+    val editDraft: String = "",
+    val editMood: String = "",
+    val editSaving: Boolean = false,
+    val editError: String? = null,
+    val deletingRecordId: String? = null
 )
 
 data class AnniversaryUiState(
@@ -498,6 +505,87 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } catch (e: Throwable) {
                 _timeline.value = _timeline.value.copy(sending = false)
+                _events.tryEmit(e.toUserMessage())
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 记录编辑 / 删除（v4.0）
+    // ---------------------------------------------------------------------
+
+    fun startEditRecord(record: RecordEntity) {
+        _timeline.value = _timeline.value.copy(
+            editingId = record.id,
+            editDraft = record.content,
+            editMood = record.mood,
+            editError = null
+        )
+    }
+
+    fun updateEditDraft(value: String) {
+        if (_timeline.value.editSaving) return
+        _timeline.value = _timeline.value.copy(editDraft = value, editError = null)
+    }
+
+    fun selectEditMood(mood: String) {
+        val current = _timeline.value.editMood
+        _timeline.value = _timeline.value.copy(editMood = if (current == mood) "" else mood)
+    }
+
+    fun cancelEditRecord() {
+        _timeline.value = _timeline.value.copy(
+            editingId = null,
+            editDraft = "",
+            editMood = "",
+            editError = null
+        )
+    }
+
+    fun saveEditRecord() {
+        val state = _timeline.value
+        val id = state.editingId ?: return
+        if (state.editSaving) return
+        val content = state.editDraft.trim()
+        val record = records.value.firstOrNull { it.id == id }
+        if (record == null) {
+            cancelEditRecord()
+            return
+        }
+        val hasPhoto = record.photoFileIdsJson != "[]" && record.photoFileIdsJson.isNotBlank()
+        if (content.isEmpty() && !hasPhoto) {
+            _timeline.value = state.copy(editError = "写点内容，或者保留原来的照片")
+            return
+        }
+        viewModelScope.launch {
+            _timeline.value = _timeline.value.copy(editSaving = true, editError = null)
+            try {
+                repo.updateRecord(record, content, state.editMood)
+                _timeline.value = _timeline.value.copy(
+                    editingId = null,
+                    editDraft = "",
+                    editMood = "",
+                    editSaving = false,
+                    editError = null
+                )
+                _events.tryEmit("记录已更新")
+            } catch (e: Throwable) {
+                _timeline.value = _timeline.value.copy(editSaving = false, editError = e.toUserMessage())
+                _events.tryEmit(e.toUserMessage())
+            }
+        }
+    }
+
+    fun deleteRecord(id: String) {
+        if (_timeline.value.deletingRecordId != null) return
+        viewModelScope.launch {
+            _timeline.value = _timeline.value.copy(deletingRecordId = id)
+            try {
+                repo.deleteRecord(id)
+                _timeline.value = _timeline.value.copy(deletingRecordId = null)
+                _events.tryEmit("记录已删除")
+            } catch (e: Throwable) {
+                _timeline.value = _timeline.value.copy(deletingRecordId = null)
                 _events.tryEmit(e.toUserMessage())
             }
         }

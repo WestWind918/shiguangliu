@@ -24,6 +24,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -40,6 +44,7 @@ fun LoginScreen(
     onSendCode: () -> Unit,
     onSubmit: () -> Unit
 ) {
+    var showLegal by remember { mutableStateOf(false) }
     Scaffold(containerColor = MaterialTheme.colorScheme.background) { padding ->
         Column(
             modifier = Modifier
@@ -201,7 +206,16 @@ fun LoginScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 lineHeight = 18.sp
             )
-            Spacer(Modifier.height(32.dp))
+            TextButton(onClick = { showLegal = true }) {
+                Text(
+                    text = "查看《用户协议》与《隐私政策》",
+                    style = MaterialTheme.typography.labelMedium
+                )
+            }
+            Spacer(Modifier.height(24.dp))
         }
+    }
+    if (showLegal) {
+        LegalDocumentDialog(onClose = { showLegal = false })
     }
 }

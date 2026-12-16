@@ -1,6 +1,7 @@
 package com.eventflow.couple
 
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -26,7 +27,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
@@ -34,12 +37,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.eventflow.couple.ui.AgreementScreen
 import com.eventflow.couple.ui.HomeScreen
 import com.eventflow.couple.ui.LoginScreen
 import com.eventflow.couple.ui.MainViewModel
 import com.eventflow.couple.ui.PairScreen
 import com.eventflow.couple.ui.SessionState
 import com.eventflow.couple.ui.ShiGuangTheme
+import com.eventflow.couple.ui.UiPrefs
 import kotlinx.coroutines.flow.MutableStateFlow
 
 class MainActivity : ComponentActivity() {
@@ -50,15 +55,34 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         readPageRequest(intent)
+        val systemDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+            statusBarStyle = if (systemDark) {
+                SystemBarStyle.dark(Color.TRANSPARENT)
+            } else {
+                SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+            },
+            navigationBarStyle = if (systemDark) {
+                SystemBarStyle.dark(Color.TRANSPARENT)
+            } else {
+                SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+            }
         )
         setContent {
             ShiGuangTheme {
-                val vm: MainViewModel = viewModel()
-                val requestedPage by pageRequest.collectAsStateWithLifecycle()
-                AppRoot(vm, requestedPage, onPageRequestConsumed = { pageRequest.value = null })
+                // 首次启动（或协议版本升级）先要求阅读并同意用户协议与隐私政策
+                var agreed by remember { mutableStateOf(UiPrefs.isLegalAgreed(this@MainActivity)) }
+                if (!agreed) {
+                    AgreementScreen(onAgree = {
+                        UiPrefs.setLegalAgreed(this@MainActivity)
+                        agreed = true
+                    })
+                } else {
+                    val vm: MainViewModel = viewModel()
+                    val requestedPage by pageRequest.collectAsStateWithLifecycle()
+                    AppRoot(vm, requestedPage, onPageRequestConsumed = { pageRequest.value = null })
+                }
             }
         }
     }
@@ -167,6 +191,12 @@ private fun AppRoot(
                     onRemovePhoto = vm::removeAttachedPhoto,
                     onPhotosNeeded = vm::requestPhotoUrls,
                     onPhotoExpired = vm::refreshPhotoUrl,
+                    onEditRecord = vm::startEditRecord,
+                    onUpdateEditDraft = vm::updateEditDraft,
+                    onUpdateEditMood = vm::selectEditMood,
+                    onSaveEditRecord = vm::saveEditRecord,
+                    onCancelEditRecord = vm::cancelEditRecord,
+                    onDeleteRecord = vm::deleteRecord,
                     onOpenAnniversaryForm = vm::openAnniversaryForm,
                     onCloseAnniversaryForm = vm::closeAnniversaryForm,
                     onAnniversaryTitleChange = vm::updateAnniversaryTitle,
