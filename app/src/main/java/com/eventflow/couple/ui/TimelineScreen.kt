@@ -64,7 +64,8 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
-private val MOODS = listOf("开心", "甜甜", "平静", "想念", "委屈")
+// 只保留 3 个高频情绪标签，避免输入栏占掉太多列表可视区域（历史记录里的旧情绪照常显示）
+private val MOODS = listOf("甜甜", "想念", "委屈")
 private val TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -452,7 +453,7 @@ private fun InputBar(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // 窄屏不再裁切「委屈」：情绪标签改为可换行的 FlowRow
+                // 情绪标签保留可换行（FlowRow），窄屏不裁切
                 FlowRow(
                     modifier = Modifier.weight(1f),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)

@@ -86,7 +86,9 @@ data class AnniversaryUiState(
     val kind: String = AnniversaryKind.TOGETHER,
     val repeatYearly: Boolean = true,
     val saving: Boolean = false,
-    val error: String? = null
+    val error: String? = null,
+    /** 新增表单是否展开（默认收起，点「＋ 新增」才展开类型选项与输入框） */
+    val formOpen: Boolean = false
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -616,16 +618,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    /** 打开纪念日页时按已有数据给表单选一个最可能想加的类型（在一起 → 生日 → 倒计时）。 */
-    fun prepareAnniversaryForm() {
-        val state = _anniversary.value
-        if (state.title.isNotEmpty() || state.date.isNotEmpty() || state.saving) return
+    /** 点「＋ 新增」时展开表单，并按已有数据预选最可能想加的类型（在一起 → 生日 → 倒计时）。 */
+    fun openAnniversaryForm() {
+        if (_anniversary.value.saving) return
         val kind = suggestedKind()
-        _anniversary.value = state.copy(
+        _anniversary.value = AnniversaryUiState(
             kind = kind,
-            repeatYearly = AnniversaryKind.defaultRepeatYearly(kind, state.repeatYearly),
-            error = null
+            repeatYearly = AnniversaryKind.defaultRepeatYearly(kind, false),
+            formOpen = true
         )
+    }
+
+    /** 收起表单并丢弃未保存的输入。 */
+    fun closeAnniversaryForm() {
+        if (_anniversary.value.saving) return
+        _anniversary.value = AnniversaryUiState()
     }
 
     private fun suggestedKind(): String {

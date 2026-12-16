@@ -90,7 +90,9 @@ fun AnniversaryScreen(
     onKindSelect: (String) -> Unit,
     onRepeatToggle: () -> Unit,
     onAdd: () -> Unit,
-    onDelete: (String) -> Unit
+    onDelete: (String) -> Unit,
+    onOpenForm: () -> Unit,
+    onCloseForm: () -> Unit
 ) {
     val today = rememberToday()
     var pendingDelete by remember { mutableStateOf<AnniversaryEntity?>(null) }
@@ -227,14 +229,34 @@ fun AnniversaryScreen(
             }
         }
 
-        AnniversaryInputBar(
-            state = state,
-            onTitleChange = onTitleChange,
-            onDateChange = onDateChange,
-            onKindSelect = onKindSelect,
-            onRepeatToggle = onRepeatToggle,
-            onAdd = onAdd
-        )
+        if (state.formOpen) {
+            AnniversaryInputBar(
+                state = state,
+                onTitleChange = onTitleChange,
+                onDateChange = onDateChange,
+                onKindSelect = onKindSelect,
+                onRepeatToggle = onRepeatToggle,
+                onAdd = onAdd,
+                onClose = onCloseForm
+            )
+        } else {
+            // 默认收起表单，只保留一个「＋ 新增」按钮，把高度让给列表
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shadowElevation = 8.dp
+            ) {
+                Button(
+                    onClick = onOpenForm,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 10.dp)
+                        .height(48.dp),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Text("＋ 新增纪念日", style = MaterialTheme.typography.titleSmall)
+                }
+            }
+        }
     }
 
     pendingDelete?.let { target ->
@@ -658,7 +680,8 @@ private fun AnniversaryInputBar(
     onDateChange: (String) -> Unit,
     onKindSelect: (String) -> Unit,
     onRepeatToggle: () -> Unit,
-    onAdd: () -> Unit
+    onAdd: () -> Unit,
+    onClose: () -> Unit
 ) {
     val titleHint = when (state.kind) {
         AnniversaryKind.TOGETHER -> "在一起的日子"
@@ -688,6 +711,20 @@ private fun AnniversaryInputBar(
                     color = MaterialTheme.colorScheme.error
                 )
                 Spacer(Modifier.height(6.dp))
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "新增纪念日",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                TextButton(onClick = onClose) {
+                    Text("收起", style = MaterialTheme.typography.labelMedium)
+                }
             }
             Row(
                 modifier = Modifier

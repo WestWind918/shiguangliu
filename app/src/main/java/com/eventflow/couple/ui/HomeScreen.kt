@@ -69,7 +69,8 @@ fun HomeScreen(
     onRemovePhoto: () -> Unit,
     onPhotosNeeded: (List<String>) -> Unit,
     onPhotoExpired: (String) -> Unit,
-    onPrepareAnniversaryForm: () -> Unit,
+    onOpenAnniversaryForm: () -> Unit,
+    onCloseAnniversaryForm: () -> Unit,
     onAnniversaryTitleChange: (String) -> Unit,
     onAnniversaryDateChange: (String) -> Unit,
     onAnniversaryKindSelect: (String) -> Unit,
@@ -103,11 +104,6 @@ fun HomeScreen(
         onPageRequestConsumed()
     }
 
-    // 切到纪念日页时自动为表单预选最可能想加的类型
-    LaunchedEffect(pagerState.currentPage) {
-        if (pagerState.currentPage == 1) onPrepareAnniversaryForm()
-    }
-
     // Android 13+ 通知权限（拒绝也不影响 App 其他功能，只是收不到本地纪念日提醒）
     val context = LocalContext.current
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -129,6 +125,9 @@ fun HomeScreen(
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbarHostState) },
+        // 状态栏/导航栏内边距由各页页头与底部 NavigationBar 自己处理；
+        // 不置零的话 Scaffold 默认还会再给一份 systemBars padding，顶部会空出一整行。
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
             if (!imeVisible) {
             NavigationBar(
@@ -212,7 +211,9 @@ fun HomeScreen(
                         onKindSelect = onAnniversaryKindSelect,
                         onRepeatToggle = onAnniversaryRepeatToggle,
                         onAdd = onAnniversaryAdd,
-                        onDelete = onAnniversaryDelete
+                        onDelete = onAnniversaryDelete,
+                        onOpenForm = onOpenAnniversaryForm,
+                        onCloseForm = onCloseAnniversaryForm
                     )
                 }
             }
