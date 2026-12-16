@@ -66,6 +66,7 @@
 ## 安全
 
 - 照片放云存储，私有读 + 限时链接（有效期 ≤ 2 小时），库里只存 fileID；非本空间文件不得签发链接。
+- 照片加载必须用 fileId 作 Coil 缓存键（`record-photo:<fileId>` 的 `memoryCacheKey/diskCacheKey`），禁止直接拿签名 URL 当默认缓存键（每次刷新签名都变会导致重复下载）；刷新链接不清空旧 `photoUrls`，退出登录必须清 Coil 内存/磁盘缓存与 `PhotoUrlCache`。
 - 导出 JSON + 原图 + 清单 + `schemaVersion`（M8 起为 2，纪念日带 `kind`，`tools/verify_export_package.py` 已同步）；导出包不得包含 token/密钥。
 - 本地提醒（M8）：WorkManager 每日约 09:00 跑 `ReminderWorker`，规则在 `domain/ReminderMath`（当天 + 提前 1 天；同一天同事件按本地 SharedPreferences 去重），不接服务端推送；Android 13+ 需 `POST_NOTIFICATIONS`，拒绝时静默跳过。
 - 不部署任何回显请求头/环境变量的调试接口。
