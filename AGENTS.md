@@ -88,6 +88,16 @@
 - 前台自动刷新只在 `RESUMED` 期间运行：`HomeScreen` 用 `repeatOnLifecycle` 进入/回前台立即刷新，前台每 60s 轮询 `onRefresh + onRefreshWhispers`，退后台必须停止；禁止后台常驻轮询。
 - 深色模式：界面颜色只走 `MaterialTheme.colorScheme`（新界面不要硬编码浅底色/深色字）；`ShiGuangTheme` 已按 `isSystemInDarkTheme()` 切换 `WarmColors / WarmDarkColors`，`MainActivity` 同步系统栏图标明暗；新增界面必须同时适配浅色与深色。
 - 时间线记录仅作者本人可编辑/删除（服务端已有校验）；客户端只对「本人 + SYNCED」记录显示编辑/删除入口。编辑沿用 `POST /records` 幂等 upsert 且保持原照片列表；删除走 `POST /records/delete` 后本地移除。
+- v4.0 真机验收已完成（2026-12-16 23:25）：两台已卸载旧 debug 包、装上同一发布签名的 `app-release.apk`（0.2.0）并登录。此后发版直接 `adb install -r app-release.apk`（同签名）可保留登录与数据；不要再用 debug 包覆盖发布签名的手机（签名不同装不上）。
+- 已知 polish（未改）：「我的」页顶部位置时右下悬浮信封会压住设置卡右侧「去开启」，点行左侧或滚动即可避开；后续调整悬浮按钮布局时一并处理。
+
+## 真机 adb 操作经验（2026-12-16）
+
+- adb 路径 `D:\Android\Sdk\platform-tools\adb.exe`；vivo A=`10AE9Q037T000GZ`（1260×2800），iQOO B=`10AF932EL900AHM`（1216×2640）。
+- 点击/输入前先用 `adb shell "uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; cat /sdcard/ui.xml"` 导出并用 Python 解析 `text`/`class=EditText` 的 `bounds` 取中心坐标；**不要按缩略截图目测估算**（容易偏 100px，导致点到邮箱框、按钮无响应或误触）。
+- 输入前确认焦点已在目标框（可 `dumpsys input_method | grep mInputShown=true` 或看截图光标）；`input text` 只进当前焦点。`input text` 非 ASCII 不支持，空格用 `%s`（如 `'v4%sauto%srefresh'`）。
+- **键盘未弹出时 `input keyevent 4` 等于系统返回键**：会把 App 退到后台甚至丢失登录页已填状态。只在确认键盘已弹时发 BACK 收键盘。
+- 手机亮屏/解锁：`input keyevent 224`（唤醒）+ `input swipe 600 2400 600 800 200`；vivo 在执行重负载时 USB adb 偶尔短暂掉线（`device not found`），一般几秒后自回，重新 `adb devices` 确认再操作即可，不要连续盲点。
 
 ## 开发流程
 
