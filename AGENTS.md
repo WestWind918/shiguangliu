@@ -75,6 +75,11 @@
 - 本地提醒（M8）：WorkManager 每日约 09:00 跑 `ReminderWorker`，规则在 `domain/ReminderMath`（当天 + 提前 1 天；同一天同事件按本地 SharedPreferences 去重），不接服务端推送；Android 13+ 需 `POST_NOTIFICATIONS`，拒绝时静默跳过。
 - 不部署任何回显请求头/环境变量的调试接口。
 
+## 体验与动画（v3.0）
+
+- 体验与动画（v3.0）：动画一律纯 Compose 客户端实现、不动接口与数据。彩蛋/拆信/角标类动画必须「一次性或仅在有状态时组合」：`HeartCelebration` 播一次约 2.4s 即停；`BreathingBadge` 仅 `unopenedIncoming > 0` 时组合；`MilestoneGlow` 仅里程碑当天组合；不要做常驻循环粒子。照片 Coil 请求统一加 `.crossfade(220)` 但必须保留 `memoryCacheKey/diskCacheKey = record-photo:<fileId>`。时间线列表项用 `Modifier.animateItem()`。底部 Tab 选中图标使用 spring bouncy 缩放（`HomeTabItem`）。
+- 那年今日（v3.0）：`domain/OnThisDay` 纯函数从已同步未删除记录中挑往年同月同日（仅 MM-dd、按年份由近到远、默认最多 3 条），只读展示在时间线列表顶部，不落库、不可编辑；跨零点日期刷新共用 `Common.kt` 的 `rememberToday()`。
+
 ## 开发流程
 
 - 里程碑 M0–M9 按 `开发方案.md` 第 9 节推进；M1（CloudBase 闸门）未通过不写业务界面。
