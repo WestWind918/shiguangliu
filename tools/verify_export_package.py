@@ -5,7 +5,7 @@
   python tools/verify_export_package.py <export.zip> [--restore-dir DIR]
 
 校验内容：
-  1. manifest.json / data.json 的 schemaVersion 一致且为 4，app/packageName 正确；
+  1. manifest.json / data.json 的 schemaVersion 一致且为 5，app/packageName 正确；
   2. manifest.files 覆盖且仅覆盖压缩包内除 manifest.json 外的全部文件，字节数与 SHA-256 全部一致；
   3. counts 与 data.json 实际数组长度、软删除数量一致；
   4. id 唯一、成员引用（authorUid/ownerUid/exportedByUid）都在 members 中，
@@ -13,7 +13,9 @@
   5. 不含疑似凭据字段（Bearer / access_token / refresh_token 等）；
   6. M9 悄悄话：id 唯一、双方为成员、unlockAt 晚于写入时间；locked=true 的条目必须
      不带正文与图片（导出时未拆封的只留占位）；未 locked 的图片必须能在 photos 找到；
-  7. 生日（BIRTHDAY）必须带 birthdayFor=SELF/PARTNER；非生日该字段为空。
+  7. 生日（BIRTHDAY）必须带 birthdayFor=SELF/PARTNER；非生日该字段为空；
+  8. 已删除悄悄话留痕：导出者自己写的可保留正文/图片（locked=false），
+     对方写的已删除条目即使曾拆阅也只留 locked=true 空占位。
 
 --restore-dir DIR 会在另一台设备（电脑）上完整还原：
   写出 data.json、manifest.json、photos/ 原图，并生成 restored.sqlite
@@ -28,7 +30,7 @@ import sqlite3
 import sys
 import zipfile
 
-EXPECTED_SCHEMA = 4
+EXPECTED_SCHEMA = 5
 ANNIVERSARY_KINDS = {"TOGETHER", "BIRTHDAY", "COUNTDOWN", "OTHER"}
 PHOTO_KINDS_HINT = ("image/jpeg", "image/png", "image/webp")
 EXPECTED_APP = "时光流"

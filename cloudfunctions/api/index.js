@@ -24,7 +24,7 @@ const PHOTO_BODY_BYTES = 3 * 1024 * 1024;
 const PHOTO_MAX_BYTES = 2 * 1024 * 1024;
 // CloudBase COS_URL 签名实际固定 120 秒（maxAge 更大也会被平台钳制为 120s）
 const PHOTO_URL_MAX_AGE = 120;
-const EXPORT_SCHEMA_VERSION = 4;
+const EXPORT_SCHEMA_VERSION = 5;
 // 纪念日类型（M8）：在一起起始日 / 生日 / 约定倒计时 / 其他
 const ANNIVERSARY_KINDS = ['TOGETHER', 'BIRTHDAY', 'COUNTDOWN', 'OTHER'];
 const ANNIVERSARY_BIRTHDAY_FOR = ['SELF', 'PARTNER'];
@@ -954,32 +954,46 @@ function whisperFull(doc) {
 
 async function handleWhispersGet(user) {
   const membership = await requireMembership(user.uid);
+  // 已删除的悄悄话也返回（删除留痕）：作者看到原文+已删除；对方只看到「发送了一条悄悄话 · 已删除」
   const res = await db
     .collection('whispers')
-    .where({ coupleId: membership.coupleId, deleted: false })
+    .where({ coupleId: membership.coupleId })
     .orderBy('createdAt', 'desc')
     .limit(100)
     .get();
   const now = Date.now();
+  const meta = (w) => ({
+    _id: w._id,
+    authorUid: w.authorUid,
+    recipientUid: w.recipientUid,
+    unlockAt: Number(w.unlockAt) || 0,
+    openedAt: w.openedAt === undefined ? null : w.openedAt,
+    createdAt: w.createdAt || 0,
+    updatedAt: w.updatedAt || 0,
+    deleted: Boolean(w.deleted),
+    deletedAt: w.deletedAt === undefined ? null : w.deletedAt,
+  });
   const whispers = (res.data || []).map((w) => {
     const mine = w.authorUid === user.uid;
+    if (w.deleted) {
+      // 删除后正文/图片永不下发给收件人（含已拆阅过的）；作者本人保留原文与图片
+      return Object.assign(meta(w), {
+        locked: !mine,
+        content: mine ? (w.content || '') : '',
+        photoFileId: mine ? (w.photoFileId || '') : '',
+      });
+    }
     const openedAt = w.openedAt === undefined ? null : w.openedAt;
     // 作者自己始终可见；收件人只有拆封之后才拿到正文/图片
     const locked = !mine && openedAt === null;
     if (locked) {
-      return {
-        _id: w._id,
-        authorUid: w.authorUid,
-        recipientUid: w.recipientUid,
-        unlockAt: Number(w.unlockAt) || 0,
+      return Object.assign(meta(w), {
         openedAt: null,
-        createdAt: w.createdAt || 0,
-        updatedAt: w.updatedAt || 0,
         locked: true,
         canOpen: now >= Number(w.unlockAt || 0),
         content: '',
         photoFileId: '',
-      };
+      });
     }
     return Object.assign(whisperFull(w), { locked: false });
   });
@@ -1170,11 +1184,13 @@ async function handleExport(user) {
     ownerUid: p.ownerUid || '',
     createdAt: p.createdAt || 0,
   }));
-  // 悄悄话导出规则：自己写的 + 对方已拆的才有正文/图片；对方未拆封的只留占位（locked=true）
+  // 悄悄话导出规则：自己写的始终有正文/图片；对方写的只有已拆阅且未删除的才有；
+  // 已删除的对方悄悄话一律占位（locked=true），与列表接口一致留痕；
   // 不导出 partnerNickname（各自私密的称呼，不扩散给对方）
   const whisperItems = whispers.map((w) => {
     const openedAt = w.openedAt === undefined ? null : w.openedAt;
-    const revealed = w.authorUid === user.uid || openedAt !== null;
+    const deleted = Boolean(w.deleted);
+    const revealed = w.authorUid === user.uid || (openedAt !== null && !deleted);
     return {
       id: w._id,
       authorUid: w.authorUid,
