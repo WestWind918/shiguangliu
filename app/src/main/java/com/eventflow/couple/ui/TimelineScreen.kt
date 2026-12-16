@@ -9,6 +9,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -32,9 +34,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -58,7 +57,6 @@ import com.eventflow.couple.data.db.RecordEntity
 import com.eventflow.couple.data.db.RecordSyncState
 import com.eventflow.couple.data.db.SessionEntity
 import com.eventflow.couple.sync.parsePhotoIds
-import kotlinx.coroutines.flow.SharedFlow
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -66,7 +64,7 @@ import java.time.format.DateTimeFormatter
 private val MOODS = listOf("开心", "甜甜", "平静", "想念", "委屈")
 private val TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun TimelineScreen(
     session: SessionEntity,
@@ -74,20 +72,18 @@ fun TimelineScreen(
     state: TimelineUiState,
     pendingCount: Int,
     photoUrls: Map<String, String>,
-    events: SharedFlow<String>,
     onRefresh: () -> Unit,
     onRetryPending: () -> Unit,
     onExport: () -> Unit,
-    onOpenAnniversaries: () -> Unit,
     onDraftChange: (String) -> Unit,
     onMoodSelect: (String) -> Unit,
     onSend: () -> Unit,
     onLogout: () -> Unit,
     onPickPhoto: (Uri) -> Unit,
     onRemovePhoto: () -> Unit,
-    onPhotosNeeded: (List<String>) -> Unit
+    onPhotosNeeded: (List<String>) -> Unit,
+    onPhotoExpired: (String) -> Unit
 ) {
-    val snackbarHostState = remember { SnackbarHostState() }
     var showLogoutConfirm by remember { mutableStateOf(false) }
     val photoPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
@@ -101,64 +97,44 @@ fun TimelineScreen(
         if (recordPhotoIds.isNotEmpty()) onPhotosNeeded(recordPhotoIds)
     }
 
-    LaunchedEffect(session.coupleId) {
-        onRefresh()
-    }
-
-    LaunchedEffect(events) {
-        events.collect { message ->
-            snackbarHostState.currentSnackbarData?.dismiss()
-            snackbarHostState.showSnackbar(message)
-        }
-    }
-
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        topBar = {
-            Surface(color = MaterialTheme.colorScheme.background) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text(
-                            text = "时光流",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Text(
-                            text = "两个人的时间线",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding()
+    ) {
+        Surface(color = MaterialTheme.colorScheme.background) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = "时光流",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "两个人的时间线",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = onRefresh, enabled = !state.refreshing) {
+                        Text(if (state.refreshing) "刷新中…" else "刷新")
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = onOpenAnniversaries) {
-                            Text("纪念日")
-                        }
-                        TextButton(onClick = onRefresh, enabled = !state.refreshing) {
-                            Text(if (state.refreshing) "刷新中…" else "刷新")
-                        }
-                        TextButton(onClick = { showLogoutConfirm = true }) {
-                            Text("退出", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
+                    TextButton(onClick = { showLogoutConfirm = true }) {
+                        Text("退出", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
         }
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .imePadding()
-        ) {
-            state.offlineNotice?.let { notice ->
+
+        state.offlineNotice?.let { notice ->
                 Surface(color = MaterialTheme.colorScheme.errorContainer) {
                     Text(
                         text = notice,
@@ -241,25 +217,29 @@ fun TimelineScreen(
                         }
                     } else {
                         items(records, key = { it.id }) { record ->
-                            RecordCard(record = record, isMine = record.authorUid == session.uid, photoUrls = photoUrls)
+                            RecordCard(
+                                record = record,
+                                isMine = record.authorUid == session.uid,
+                                photoUrls = photoUrls,
+                                onPhotoExpired = onPhotoExpired
+                            )
                         }
                     }
                 }
             }
 
-            InputBar(
-                state = state,
-                onDraftChange = onDraftChange,
-                onMoodSelect = onMoodSelect,
-                onSend = onSend,
-                onPickPhotoClick = {
-                    photoPicker.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                    )
-                },
-                onRemovePhoto = onRemovePhoto
-            )
-        }
+        InputBar(
+            state = state,
+            onDraftChange = onDraftChange,
+            onMoodSelect = onMoodSelect,
+            onSend = onSend,
+            onPickPhotoClick = {
+                photoPicker.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
+            onRemovePhoto = onRemovePhoto
+        )
     }
 
     if (showLogoutConfirm) {
@@ -303,7 +283,12 @@ private fun EmptyTimeline(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun RecordCard(record: RecordEntity, isMine: Boolean, photoUrls: Map<String, String>) {
+private fun RecordCard(
+    record: RecordEntity,
+    isMine: Boolean,
+    photoUrls: Map<String, String>,
+    onPhotoExpired: (String) -> Unit
+) {
     val photoIds = remember(record.photoFileIdsJson) { parsePhotoIds(record.photoFileIdsJson) }
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -377,7 +362,9 @@ private fun RecordCard(record: RecordEntity, isMine: Boolean, photoUrls: Map<Str
                                 modifier = Modifier
                                     .size(150.dp)
                                     .clip(RoundedCornerShape(14.dp)),
-                                contentScale = ContentScale.Crop
+                                contentScale = ContentScale.Crop,
+                                // 签名链接约 2 分钟过期：加载失败自动重取新链接（VM 内 15s 节流）
+                                onError = { onPhotoExpired(fileId) }
                             )
                         } else {
                             Box(
@@ -427,6 +414,7 @@ private fun RecordCard(record: RecordEntity, isMine: Boolean, photoUrls: Map<Str
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun InputBar(
     state: TimelineUiState,
@@ -449,11 +437,10 @@ private fun InputBar(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                // 窄屏不再裁切「委屈」：情绪标签改为可换行的 FlowRow
+                FlowRow(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     MOODS.forEach { mood ->
                         val selected = state.mood == mood

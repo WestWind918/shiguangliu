@@ -9,10 +9,16 @@ import com.eventflow.couple.data.ApiException
 import com.eventflow.couple.data.ImageCompressor
 import com.eventflow.couple.data.toUserMessage
 import com.eventflow.couple.data.db.AnniversaryEntity
+import com.eventflow.couple.data.db.AnniversaryKind
 import com.eventflow.couple.data.db.RecordEntity
 import com.eventflow.couple.data.db.RecordSyncState
 import com.eventflow.couple.data.db.SessionEntity
 import com.eventflow.couple.domain.AnniversaryMath
+import com.eventflow.couple.domain.AnniversaryPhase
+import com.eventflow.couple.sync.ReminderScheduler
+import com.eventflow.couple.widget.TimelineWidgetProvider
+import com.eventflow.couple.widget.WidgetSnapshot
+import com.eventflow.couple.widget.WidgetSnapshotStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -23,11 +29,13 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.time.LocalDate
 
 sealed interface SessionState {
     data object Loading : SessionState
@@ -73,7 +81,8 @@ data class TimelineUiState(
 data class AnniversaryUiState(
     val title: String = "",
     val date: String = "",
-    val repeatYearly: Boolean = false,
+    val kind: String = AnniversaryKind.TOGETHER,
+    val repeatYearly: Boolean = true,
     val saving: Boolean = false,
     val error: String? = null
 )
@@ -117,6 +126,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var cooldownJob: Job? = null
     private var bootJob: Job? = null
 
+    /** 同一个照片链接的自动重取节流（避免 onError 循环刷请求）。 */
+    private val photoRefreshAt = HashMap<String, Long>()
+
     init {
         viewModelScope.launch {
             sessionState.collect { state ->
@@ -128,8 +140,57 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _timeline.value = TimelineUiState()
                     _photoUrls.value = emptyMap()
                     _anniversary.value = AnniversaryUiState()
+                    photoRefreshAt.clear()
                 }
             }
+        }
+        // 桌面小组件快照：登录态 / 记录 / 纪念日变化时写快照并通知刷新（只读本地数据）
+        viewModelScope.launch {
+            combine(sessionState, records, anniversaries) { s, r, a ->
+                Triple(s, r, a)
+            }.collect { (s, r, a) ->
+                updateWidgetSnapshot(s, r, a)
+            }
+        }
+    }
+
+    private fun updateWidgetSnapshot(
+        state: SessionState,
+        records: List<RecordEntity>,
+        anniversaries: List<AnniversaryEntity>
+    ) {
+        val app = getApplication<Application>()
+        val store = WidgetSnapshotStore(app)
+        if (state !is SessionState.LoggedIn || !state.session.bootstrapped || state.session.coupleId == null) {
+            if (store.load() != null) {
+                store.save(null)
+                TimelineWidgetProvider.updateAll(app)
+            }
+            return
+        }
+        val today = LocalDate.now()
+        val together = anniversaries.firstOrNull { it.kind == AnniversaryKind.TOGETHER && !it.deleted }
+        val nextEvent = anniversaries
+            .filter { it.kind != AnniversaryKind.TOGETHER && !it.deleted }
+            .mapNotNull { item ->
+                val date = AnniversaryMath.parseDate(item.date) ?: return@mapNotNull null
+                val status = AnniversaryMath.status(date, item.repeatYearly, today)
+                if (status.phase == AnniversaryPhase.PAST) null else item to status
+            }
+            .minByOrNull { it.second.days }
+        val latest = records.firstOrNull { !it.deleted && (it.content.isNotBlank() || it.photoFileIdsJson != "[]") }
+        val snapshot = WidgetSnapshot(
+            togetherDate = together?.date,
+            nextEventTitle = nextEvent?.first?.title,
+            nextEventDate = nextEvent?.second?.targetDate?.toString(),
+            latestRecord = latest?.let { record ->
+                record.content.ifBlank { "分享了一张照片" }.replace('\n', ' ').take(40)
+            },
+            latestRecordDate = latest?.date
+        )
+        if (store.load() != snapshot) {
+            store.save(snapshot)
+            TimelineWidgetProvider.updateAll(app)
         }
     }
 
@@ -463,6 +524,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * 单张照片签名链接失效后自动重取（M6 遗留：页面停留超过 2 分钟旧链接过期）。
+     * 15 秒内同一 fileId 只重试一次，避免 onError 循环刷请求。
+     */
+    fun refreshPhotoUrl(fileId: String) {
+        val now = System.currentTimeMillis()
+        val last = photoRefreshAt[fileId]
+        if (last != null && now - last < 15_000L) return
+        photoRefreshAt[fileId] = now
+        viewModelScope.launch {
+            try {
+                val fetched = repo.photoDownloadUrls(listOf(fileId))
+                if (fetched.containsKey(fileId)) {
+                    _photoUrls.update { it + fetched }
+                }
+            } catch (_: Throwable) {
+                // 网络失败时保持占位，下次刷新/再次触发会重试
+            }
+        }
+    }
+
     /** 手动重试本地失败草稿（M5）。 */
     fun retryPendingRecords() {
         if (_timeline.value.retrying) return
@@ -505,8 +587,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleAnniversaryRepeat() {
+        // 只有「其他」类型允许手动切换是否每年重复；在一起/生日/倒计时由类型固定
+        if (_anniversary.value.kind != AnniversaryKind.OTHER) return
         _anniversary.value = _anniversary.value.copy(
             repeatYearly = !_anniversary.value.repeatYearly,
+            error = null
+        )
+    }
+
+    /** 打开纪念日页时按已有数据给表单选一个最可能想加的类型（在一起 → 生日 → 倒计时）。 */
+    fun prepareAnniversaryForm() {
+        val state = _anniversary.value
+        if (state.title.isNotEmpty() || state.date.isNotEmpty() || state.saving) return
+        val kind = suggestedKind()
+        _anniversary.value = state.copy(
+            kind = kind,
+            repeatYearly = AnniversaryKind.defaultRepeatYearly(kind, state.repeatYearly),
+            error = null
+        )
+    }
+
+    private fun suggestedKind(): String {
+        val active = anniversaries.value.filter { !it.deleted }
+        return when {
+            active.none { it.kind == AnniversaryKind.TOGETHER } -> AnniversaryKind.TOGETHER
+            active.none { it.kind == AnniversaryKind.BIRTHDAY } -> AnniversaryKind.BIRTHDAY
+            else -> AnniversaryKind.COUNTDOWN
+        }
+    }
+
+    fun selectAnniversaryKind(kind: String) {
+        val normalized = AnniversaryKind.normalize(kind)
+        val current = _anniversary.value
+        _anniversary.value = current.copy(
+            kind = normalized,
+            repeatYearly = AnniversaryKind.defaultRepeatYearly(normalized, current.repeatYearly),
             error = null
         )
     }
@@ -520,15 +635,56 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val parsed = AnniversaryMath.parseDate(state.date)
         if (parsed == null) {
-            _anniversary.value = state.copy(error = "日期格式应为 YYYY-MM-DD，例如 2026-12-25")
+            val hint = when (state.kind) {
+                AnniversaryKind.BIRTHDAY -> "日期格式应为 YYYY-MM-DD，例如 2002-05-20"
+                AnniversaryKind.COUNTDOWN -> "日期格式应为 YYYY-MM-DD，例如 2027-01-01"
+                else -> "日期格式应为 YYYY-MM-DD，例如 2026-12-01"
+            }
+            _anniversary.value = state.copy(error = hint)
             return
+        }
+        val today = LocalDate.now()
+        val active = anniversaries.value.filter { !it.deleted }
+        when (state.kind) {
+            AnniversaryKind.TOGETHER -> {
+                if (active.any { it.kind == AnniversaryKind.TOGETHER }) {
+                    _anniversary.value = state.copy(error = "已经有在一起纪念日了，可以直接删除旧的再重设")
+                    return
+                }
+                if (parsed.isAfter(today)) {
+                    _anniversary.value = state.copy(error = "在一起的日子不能晚于今天")
+                    return
+                }
+            }
+            AnniversaryKind.COUNTDOWN -> {
+                if (parsed.isBefore(today)) {
+                    _anniversary.value = state.copy(error = "约定的日子不能早于今天")
+                    return
+                }
+            }
         }
         if (state.saving) return
         viewModelScope.launch {
             _anniversary.value = _anniversary.value.copy(saving = true, error = null)
             try {
-                repo.addAnniversary(title, parsed.toString(), state.repeatYearly)
-                _anniversary.value = AnniversaryUiState()
+                val repeat = when (state.kind) {
+                    AnniversaryKind.TOGETHER, AnniversaryKind.BIRTHDAY -> true
+                    AnniversaryKind.COUNTDOWN -> false
+                    else -> state.repeatYearly
+                }
+                repo.addAnniversary(title, parsed.toString(), repeat, state.kind)
+                // 今天命中的日子立即触发一次提醒检查（Worker 按日期去重）
+                ReminderScheduler.runNow(getApplication())
+                val nextKind = when (state.kind) {
+                    AnniversaryKind.TOGETHER -> AnniversaryKind.BIRTHDAY
+                    AnniversaryKind.BIRTHDAY -> AnniversaryKind.COUNTDOWN
+                    AnniversaryKind.COUNTDOWN -> AnniversaryKind.COUNTDOWN
+                    else -> AnniversaryKind.OTHER
+                }
+                _anniversary.value = AnniversaryUiState(
+                    kind = nextKind,
+                    repeatYearly = AnniversaryKind.defaultRepeatYearly(nextKind, false)
+                )
                 _events.tryEmit("纪念日已添加")
             } catch (e: Throwable) {
                 _anniversary.value = _anniversary.value.copy(
@@ -543,6 +699,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 repo.deleteAnniversary(id)
+                ReminderScheduler.runNow(getApplication())
                 _events.tryEmit("纪念日已删除")
             } catch (e: Throwable) {
                 _events.tryEmit(e.toUserMessage())

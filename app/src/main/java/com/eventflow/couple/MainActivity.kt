@@ -1,10 +1,10 @@
 package com.eventflow.couple
 
+import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Arrangement
@@ -26,10 +26,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
@@ -37,17 +34,22 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.eventflow.couple.ui.AnniversaryScreen
+import com.eventflow.couple.ui.HomeScreen
 import com.eventflow.couple.ui.LoginScreen
 import com.eventflow.couple.ui.MainViewModel
 import com.eventflow.couple.ui.PairScreen
 import com.eventflow.couple.ui.SessionState
 import com.eventflow.couple.ui.ShiGuangTheme
-import com.eventflow.couple.ui.TimelineScreen
+import kotlinx.coroutines.flow.MutableStateFlow
 
 class MainActivity : ComponentActivity() {
+
+    /** 外部入口（通知 / 小组件）请求打开的 Tab：0 时间线，1 纪念日。 */
+    private val pageRequest = MutableStateFlow<Int?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        readPageRequest(intent)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
@@ -55,14 +57,39 @@ class MainActivity : ComponentActivity() {
         setContent {
             ShiGuangTheme {
                 val vm: MainViewModel = viewModel()
-                AppRoot(vm)
+                val requestedPage by pageRequest.collectAsStateWithLifecycle()
+                AppRoot(vm, requestedPage, onPageRequestConsumed = { pageRequest.value = null })
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        readPageRequest(intent)
+    }
+
+    private fun readPageRequest(intent: Intent?) {
+        val page = intent?.getIntExtra(EXTRA_OPEN_PAGE, -1) ?: -1
+        if (page in 0..1) {
+            pageRequest.value = page
+            intent?.removeExtra(EXTRA_OPEN_PAGE)
+        }
+    }
+
+    companion object {
+        const val EXTRA_OPEN_PAGE = "open_page"
+        const val PAGE_TIMELINE = 0
+        const val PAGE_ANNIVERSARY = 1
     }
 }
 
 @Composable
-private fun AppRoot(vm: MainViewModel) {
+private fun AppRoot(
+    vm: MainViewModel,
+    requestedPage: Int?,
+    onPageRequestConsumed: () -> Unit
+) {
     val sessionState by vm.sessionState.collectAsStateWithLifecycle()
 
     when (val state = sessionState) {
@@ -111,51 +138,35 @@ private fun AppRoot(vm: MainViewModel) {
                 val anniversaries by vm.anniversaries.collectAsStateWithLifecycle()
                 val anniversary by vm.anniversary.collectAsStateWithLifecycle()
                 val photoUrls by vm.photoUrls.collectAsStateWithLifecycle()
-                val pendingCount = remember(records) {
-                    records.count { it.syncState != com.eventflow.couple.data.db.RecordSyncState.SYNCED }
-                }
-                var showAnniversaries by rememberSaveable { mutableStateOf(false) }
-
-                LaunchedEffect(session.uid) { showAnniversaries = false }
-
-                if (showAnniversaries) {
-                    BackHandler { showAnniversaries = false }
-                    AnniversaryScreen(
-                        session = session,
-                        anniversaries = anniversaries,
-                        state = anniversary,
-                        refreshing = timeline.refreshing,
-                        offlineNotice = timeline.offlineNotice,
-                        events = vm.events,
-                        onRefresh = vm::refreshTimeline,
-                        onTitleChange = vm::updateAnniversaryTitle,
-                        onDateChange = vm::updateAnniversaryDate,
-                        onRepeatToggle = vm::toggleAnniversaryRepeat,
-                        onAdd = vm::addAnniversary,
-                        onDelete = vm::deleteAnniversary,
-                        onBack = { showAnniversaries = false }
-                    )
-                } else {
-                    TimelineScreen(
-                        session = session,
-                        records = records,
-                        state = timeline,
-                        pendingCount = pendingCount,
-                        photoUrls = photoUrls,
-                        events = vm.events,
-                        onRefresh = vm::refreshTimeline,
-                        onRetryPending = vm::retryPendingRecords,
-                        onExport = vm::exportData,
-                        onOpenAnniversaries = { showAnniversaries = true },
-                        onDraftChange = vm::updateDraft,
-                        onMoodSelect = vm::selectMood,
-                        onSend = vm::sendRecord,
-                        onLogout = vm::logout,
-                        onPickPhoto = vm::attachPhoto,
-                        onRemovePhoto = vm::removeAttachedPhoto,
-                        onPhotosNeeded = vm::requestPhotoUrls
-                    )
-                }
+                HomeScreen(
+                    session = session,
+                    records = records,
+                    anniversaries = anniversaries,
+                    timeline = timeline,
+                    anniversaryState = anniversary,
+                    photoUrls = photoUrls,
+                    events = vm.events,
+                    requestedPage = requestedPage,
+                    onPageRequestConsumed = onPageRequestConsumed,
+                    onRefresh = vm::refreshTimeline,
+                    onRetryPending = vm::retryPendingRecords,
+                    onExport = vm::exportData,
+                    onDraftChange = vm::updateDraft,
+                    onMoodSelect = vm::selectMood,
+                    onSend = vm::sendRecord,
+                    onLogout = vm::logout,
+                    onPickPhoto = vm::attachPhoto,
+                    onRemovePhoto = vm::removeAttachedPhoto,
+                    onPhotosNeeded = vm::requestPhotoUrls,
+                    onPhotoExpired = vm::refreshPhotoUrl,
+                    onPrepareAnniversaryForm = vm::prepareAnniversaryForm,
+                    onAnniversaryTitleChange = vm::updateAnniversaryTitle,
+                    onAnniversaryDateChange = vm::updateAnniversaryDate,
+                    onAnniversaryKindSelect = vm::selectAnniversaryKind,
+                    onAnniversaryRepeatToggle = vm::toggleAnniversaryRepeat,
+                    onAnniversaryAdd = vm::addAnniversary,
+                    onAnniversaryDelete = vm::deleteAnniversary
+                )
             }
         }
     }

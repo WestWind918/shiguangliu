@@ -49,9 +49,30 @@ object RecordSyncState {
     const val FAILED = "FAILED"
 }
 
+/** 纪念日类型取值（M8）：在一起起始日 / 生日 / 约定倒计时 / 其他（旧数据默认）。 */
+object AnniversaryKind {
+    const val TOGETHER = "TOGETHER"
+    const val BIRTHDAY = "BIRTHDAY"
+    const val COUNTDOWN = "COUNTDOWN"
+    const val OTHER = "OTHER"
+
+    val ALL = listOf(TOGETHER, BIRTHDAY, COUNTDOWN, OTHER)
+
+    fun normalize(raw: String?): String =
+        if (raw != null && raw in ALL) raw else OTHER
+
+    /** 类型决定的固定重复规则：在一起/生日按年；倒计时一次性；其他保留用户选择。 */
+    fun defaultRepeatYearly(kind: String, current: Boolean): Boolean = when (kind) {
+        TOGETHER, BIRTHDAY -> true
+        COUNTDOWN -> false
+        else -> current
+    }
+}
+
 /**
  * 纪念日（软删除；仅 deleted = 0 展示）。
  * repeatYearly = true 时按每年同月同日计算下一个周年（2 月 29 日在平年落到 2 月 28 日）。
+ * kind（M8）区分在一起起始日 / 生日 / 约定倒计时 / 其他。
  */
 @Entity(tableName = "anniversaries")
 data class AnniversaryEntity(
@@ -61,6 +82,7 @@ data class AnniversaryEntity(
     val title: String,
     val date: String,
     val repeatYearly: Boolean = false,
+    val kind: String = AnniversaryKind.OTHER,
     val createdAt: Long,
     val updatedAt: Long,
     val deleted: Boolean = false,

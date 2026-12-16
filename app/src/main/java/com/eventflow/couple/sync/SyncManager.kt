@@ -6,6 +6,7 @@ import com.eventflow.couple.data.ApiClient
 import com.eventflow.couple.data.ApiException
 import com.eventflow.couple.data.AuthManager
 import com.eventflow.couple.data.db.AnniversaryEntity
+import com.eventflow.couple.data.db.AnniversaryKind
 import com.eventflow.couple.data.db.AppDatabase
 import com.eventflow.couple.data.db.RecordEntity
 import com.eventflow.couple.data.db.RecordSyncState
@@ -296,7 +297,12 @@ class SyncManager(
     private fun isQueueable(e: Throwable): Boolean =
         e is IOException || (e is ApiException && e.httpStatus >= 500)
 
-    suspend fun addAnniversary(title: String, date: String, repeatYearly: Boolean): AnniversaryEntity {
+    suspend fun addAnniversary(
+        title: String,
+        date: String,
+        repeatYearly: Boolean,
+        kind: String = AnniversaryKind.OTHER
+    ): AnniversaryEntity {
         val id = UUID.randomUUID().toString()
         val data = api.post(
             "/anniversaries",
@@ -305,6 +311,7 @@ class SyncManager(
                 .put("title", title)
                 .put("date", date)
                 .put("repeatYearly", repeatYearly)
+                .put("kind", kind)
         )
         val item = data.optJSONObject("anniversary")?.toAnniversaryEntity()
             ?: throw IllegalStateException("服务端返回数据异常")
@@ -362,6 +369,7 @@ private fun JSONObject.toAnniversaryEntity(): AnniversaryEntity = AnniversaryEnt
     title = str("title"),
     date = str("date"),
     repeatYearly = optBoolean("repeatYearly", false),
+    kind = AnniversaryKind.normalize(str("kind").ifEmpty { null }),
     createdAt = optLong("createdAt", 0L),
     updatedAt = optLong("updatedAt", 0L),
     deleted = optBoolean("deleted", false),

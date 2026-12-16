@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 双心相扣：主心（暖白） + 内层小心（半透明暖色） -->
+    <path
+        android:fillColor="#FFFFF6EE"
+        android:pathData="M54,77 C54,77 30,60.5 30,43 C30,33.5 37.5,26.5 46,26.5 C50.5,26.5 53.2,29 54,31.5 C54.8,29 57.5,26.5 62,26.5 C70.5,26.5 78,33.5 78,43 C78,60.5 54,77 54,77 Z" />
+    <path
+        android:fillColor="#33B4634E"
+        android:pathData="M54,68.5 C54,68.5 38,57 38,45 C38,39 43,34.5 48.5,34.5 C51.5,34.5 53.3,36.2 54,37.8 C54.7,36.2 56.5,34.5 59.5,34.5 C65,34.5 70,39 70,45 C70,57 54,68.5 54,68.5 Z" />
+    <path
+        android:fillColor="#FFFFE7C2"
+        android:pathData="M76,30 m-2.4,0 a2.4,2.4 0 1,0 4.8,0 a2.4,2.4 0 1,0 -4.8,0" />
+</vector>

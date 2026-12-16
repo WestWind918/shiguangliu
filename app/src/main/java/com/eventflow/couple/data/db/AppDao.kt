@@ -51,6 +51,9 @@ interface AppDao {
     @Query("SELECT * FROM anniversaries WHERE deleted = 0 ORDER BY date ASC, createdAt ASC LIMIT 200")
     fun observeAnniversaries(): Flow<List<AnniversaryEntity>>
 
+    @Query("SELECT * FROM anniversaries WHERE deleted = 0 ORDER BY date ASC, createdAt ASC LIMIT 200")
+    suspend fun getActiveAnniversaries(): List<AnniversaryEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAnniversaries(items: List<AnniversaryEntity>)
 

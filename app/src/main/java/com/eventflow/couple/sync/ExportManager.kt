@@ -255,7 +255,7 @@ class ExportManager(
     }
 
     companion object {
-        private const val EXPECTED_SCHEMA_VERSION = 1
+        private const val EXPECTED_SCHEMA_VERSION = 2
         private const val PHOTO_BATCH = 10
         private const val HEX = "0123456789abcdef"
         private val FILE_TIME_FORMAT = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")

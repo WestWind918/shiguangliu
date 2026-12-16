@@ -3,23 +3,41 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- M8：Android 13+ 本地纪念日提醒通知（运行时在首页申请，拒绝不影响其他功能） -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
         android:name=".EventFlowApp"
         android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.ShiGuangLiu">
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:theme="@style/Theme.ShiGuangLiu"
+            android:launchMode="singleTop"
+            android:theme="@style/Theme.ShiGuangLiu.Starting"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- M8 桌面小组件：4x2，展示在一起天数 / 里程碑 / 最新记录 -->
+        <receiver
+            android:name=".widget.TimelineWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/timeline_widget_info" />
+        </receiver>
     </application>
 
 </manifest>

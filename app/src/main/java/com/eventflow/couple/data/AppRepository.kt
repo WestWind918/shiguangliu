@@ -56,8 +56,12 @@ class AppRepository(
 
     suspend fun activePhotoFileIds(): List<String> = sync.activePhotoFileIds()
 
-    suspend fun addAnniversary(title: String, date: String, repeatYearly: Boolean): AnniversaryEntity =
-        sync.addAnniversary(title, date, repeatYearly)
+    suspend fun addAnniversary(
+        title: String,
+        date: String,
+        repeatYearly: Boolean,
+        kind: String
+    ): AnniversaryEntity = sync.addAnniversary(title, date, repeatYearly, kind)
 
     suspend fun deleteAnniversary(id: String) = sync.deleteAnniversary(id)
 

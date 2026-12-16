@@ -1,6 +1,9 @@
 package com.eventflow.couple.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -14,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -25,9 +29,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -41,6 +42,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -49,14 +53,29 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.eventflow.couple.data.db.AnniversaryEntity
+import com.eventflow.couple.data.db.AnniversaryKind
 import com.eventflow.couple.data.db.SessionEntity
 import com.eventflow.couple.domain.AnniversaryMath
 import com.eventflow.couple.domain.AnniversaryPhase
+import com.eventflow.couple.domain.MilestoneMath
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.SharedFlow
 import java.time.LocalDate
 import java.time.ZonedDateTime
 
+private val KIND_PRESETS = listOf(
+    AnniversaryKind.TOGETHER to "在一起",
+    AnniversaryKind.BIRTHDAY to "生日",
+    AnniversaryKind.COUNTDOWN to "倒计时",
+    AnniversaryKind.OTHER to "其他"
+)
+
+private val HERO_GRADIENT = listOf(Color(0xFFB4634E), Color(0xFFD08A6E))
+
+/**
+ * 纪念日页（M8 改版）：不再单独成页，作为底部 Tab 的第二页由 [HomeScreen] 承载。
+ * 结构：顶部里程碑主卡片（在一起起始日派生）→ 生日 → 约定倒计时 → 其他日子；
+ * 底部添加栏用预设类型（在一起 / 生日 / 倒计时 / 其他）降低输入成本。
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AnniversaryScreen(
@@ -65,130 +84,163 @@ fun AnniversaryScreen(
     state: AnniversaryUiState,
     refreshing: Boolean,
     offlineNotice: String?,
-    events: SharedFlow<String>,
     onRefresh: () -> Unit,
     onTitleChange: (String) -> Unit,
     onDateChange: (String) -> Unit,
+    onKindSelect: (String) -> Unit,
     onRepeatToggle: () -> Unit,
     onAdd: () -> Unit,
-    onDelete: (String) -> Unit,
-    onBack: () -> Unit
+    onDelete: (String) -> Unit
 ) {
-    val snackbarHostState = remember { SnackbarHostState() }
     val today = rememberToday()
     var pendingDelete by remember { mutableStateOf<AnniversaryEntity?>(null) }
+    val active = remember(anniversaries) { anniversaries.filter { !it.deleted } }
+    val together = active.firstOrNull { it.kind == AnniversaryKind.TOGETHER }
+    val birthdays = active.filter { it.kind == AnniversaryKind.BIRTHDAY }
+        .sortedWith(compareBy({ it.date }, { it.createdAt }))
+    val countdowns = active.filter { it.kind == AnniversaryKind.COUNTDOWN }.sortedBy { it.date }
+    val others = active.filter { it.kind == AnniversaryKind.OTHER }
 
-    LaunchedEffect(Unit) { onRefresh() }
-
-    LaunchedEffect(events) {
-        events.collect { message ->
-            snackbarHostState.currentSnackbarData?.dismiss()
-            snackbarHostState.showSnackbar(message)
-        }
-    }
-
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        topBar = {
-            Surface(color = MaterialTheme.colorScheme.background) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text(
-                            text = "纪念日",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Text(
-                            text = "重要的日子，天数与倒计时",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    TextButton(onClick = onBack) {
-                        Text("返回时间线", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
-        }
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .imePadding()
-        ) {
-            offlineNotice?.let { notice ->
-                Surface(color = MaterialTheme.colorScheme.errorContainer) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding()
+    ) {
+        Surface(color = MaterialTheme.colorScheme.background) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
                     Text(
-                        text = notice,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 8.dp),
+                        text = "纪念日",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "重要的日子、里程碑与约定",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                TextButton(onClick = onRefresh, enabled = !refreshing) {
+                    Text(if (refreshing) "刷新中…" else "刷新")
+                }
             }
+        }
 
-            PullToRefreshBox(
-                isRefreshing = refreshing,
-                onRefresh = onRefresh,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
+        offlineNotice?.let { notice ->
+            Surface(color = MaterialTheme.colorScheme.errorContainer) {
+                Text(
+                    text = notice,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer
+                )
+            }
+        }
+
+        PullToRefreshBox(
+            isRefreshing = refreshing,
+            onRefresh = onRefresh,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    if (anniversaries.isEmpty()) {
-                        item(key = "empty") {
-                            EmptyAnniversaries(Modifier.fillParentMaxSize())
-                        }
-                    } else {
-                        item(key = "header") {
-                            Text(
-                                text = "共 ${anniversaries.size} 个纪念日 · 过零点自动更新",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(bottom = 2.dp)
-                            )
-                        }
-                        items(anniversaries, key = { it.id }) { item ->
-                            AnniversaryCard(
-                                anniversary = item,
-                                isMine = item.ownerUid == session.uid,
-                                today = today,
-                                onDeleteRequest = { pendingDelete = item }
-                            )
-                        }
+                item(key = "hero") {
+                    TogetherHeroCard(
+                        together = together,
+                        isMine = together?.ownerUid == session.uid,
+                        today = today,
+                        onDeleteRequest = { together?.let { pendingDelete = it } }
+                    )
+                }
+                if (active.isEmpty()) {
+                    item(key = "empty-hint") {
+                        Text(
+                            text = "还没有纪念日。从下面选一个类型加进来：\n在一起的日子、生日、约定倒计时，或任何想记住的日子。",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            lineHeight = 22.sp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 12.dp)
+                        )
+                    }
+                }
+                if (birthdays.isNotEmpty()) {
+                    item(key = "title-birthday") { SectionTitle("生日") }
+                    items(birthdays, key = { it.id }) { item ->
+                        BirthdayCard(
+                            anniversary = item,
+                            isMine = item.ownerUid == session.uid,
+                            togetherStart = together?.date?.let { AnniversaryMath.parseDate(it) },
+                            today = today,
+                            onDeleteRequest = { pendingDelete = item }
+                        )
+                    }
+                }
+                if (countdowns.isNotEmpty()) {
+                    item(key = "title-countdown") { SectionTitle("约定倒计时") }
+                    items(countdowns, key = { it.id }) { item ->
+                        CountdownCard(
+                            anniversary = item,
+                            isMine = item.ownerUid == session.uid,
+                            today = today,
+                            onDeleteRequest = { pendingDelete = item }
+                        )
+                    }
+                }
+                if (others.isNotEmpty()) {
+                    item(key = "title-other") { SectionTitle("其他日子") }
+                    items(others, key = { it.id }) { item ->
+                        OtherCard(
+                            anniversary = item,
+                            isMine = item.ownerUid == session.uid,
+                            today = today,
+                            onDeleteRequest = { pendingDelete = item }
+                        )
+                    }
+                }
+                if (active.isNotEmpty()) {
+                    item(key = "footer") {
+                        Text(
+                            text = "共 ${active.size} 个日子 · 过零点自动更新天数",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
                     }
                 }
             }
-
-            AnniversaryInputBar(
-                state = state,
-                onTitleChange = onTitleChange,
-                onDateChange = onDateChange,
-                onRepeatToggle = onRepeatToggle,
-                onAdd = onAdd
-            )
         }
+
+        AnniversaryInputBar(
+            state = state,
+            onTitleChange = onTitleChange,
+            onDateChange = onDateChange,
+            onKindSelect = onKindSelect,
+            onRepeatToggle = onRepeatToggle,
+            onAdd = onAdd
+        )
     }
 
     pendingDelete?.let { target ->
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
-            title = { Text("删除纪念日？") },
+            title = { Text("删除这个日子？") },
             text = { Text("「${target.title}」会从你们两个人的纪念日里移除。") },
             confirmButton = {
                 TextButton(onClick = {
@@ -204,6 +256,516 @@ fun AnniversaryScreen(
         )
     }
 }
+
+@Composable
+private fun SectionTitle(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(top = 4.dp, bottom = 0.dp)
+    )
+}
+
+/** 顶部主卡片：在一起第 N 天 + 今天命中的里程碑 / 距离下一个里程碑的天数。 */
+@Composable
+private fun TogetherHeroCard(
+    together: AnniversaryEntity?,
+    isMine: Boolean,
+    today: LocalDate,
+    onDeleteRequest: () -> Unit
+) {
+    val start = remember(together?.date) { together?.date?.let { AnniversaryMath.parseDate(it) } }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(26.dp))
+            .background(Brush.linearGradient(HERO_GRADIENT))
+            .padding(horizontal = 20.dp, vertical = 16.dp)
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "在一起",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = Color.White.copy(alpha = 0.88f)
+                )
+                if (together != null && isMine) {
+                    TextButton(onClick = onDeleteRequest) {
+                        Text("重设", color = Color.White.copy(alpha = 0.82f), style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+
+            if (together == null || start == null) {
+                Text(
+                    text = "还没有设置在一起的日子",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = Color.White,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+                Text(
+                    text = "在下面选「在一起」添加起始日，这里会显示天数、满月、100 天和周年里程碑。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.White.copy(alpha = 0.85f),
+                    lineHeight = 20.sp,
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+            } else if (today < start) {
+                val days = MilestoneMath.daysUntilTogether(start, today)
+                Text(
+                    text = "距离在一起还有 $days 天",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = Color.White,
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+                Text(
+                    text = "${formatDate(start)} 起，我们一起数日子",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White.copy(alpha = 0.82f),
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+            } else {
+                val dayNumber = MilestoneMath.togetherDayNumber(start, today)
+                Row(
+                    verticalAlignment = Alignment.Bottom,
+                    modifier = Modifier.padding(top = 2.dp)
+                ) {
+                    Text(
+                        text = "第",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color.White.copy(alpha = 0.9f),
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    )
+                    Text(
+                        text = "$dayNumber",
+                        style = MaterialTheme.typography.displaySmall,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 6.dp)
+                    )
+                    Text(
+                        text = "天",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color.White.copy(alpha = 0.9f),
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    )
+                }
+                val status = remember(start, today) { MilestoneMath.status(start, today) }
+                val milestoneText = when {
+                    status.today.isNotEmpty() ->
+                        "今天就是「${status.today.joinToString(" · ") { it.label }}」"
+                    status.upcoming != null -> {
+                        val up = status.upcoming!!
+                        "距离「${up.label}」还有 ${MilestoneMath.daysUntil(up.target, today)} 天"
+                    }
+                    else -> "每一天都值得记住"
+                }
+                Surface(
+                    color = Color.White.copy(alpha = 0.18f),
+                    shape = RoundedCornerShape(50)
+                ) {
+                    Text(
+                        text = milestoneText,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White
+                    )
+                }
+                Text(
+                    text = "${formatDate(start)} 起 · 满月、100 天、520 天与周年会自动计算",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.78f),
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BirthdayCard(
+    anniversary: AnniversaryEntity,
+    isMine: Boolean,
+    togetherStart: LocalDate?,
+    today: LocalDate,
+    onDeleteRequest: () -> Unit
+) {
+    val date = remember(anniversary.date) { AnniversaryMath.parseDate(anniversary.date) }
+    val status = remember(date, today) { date?.let { AnniversaryMath.status(it, true, today) } }
+    val ordinal = remember(date, togetherStart, status?.targetDate) {
+        if (date == null || togetherStart == null || status == null || status.phase == AnniversaryPhase.PAST) {
+            null
+        } else {
+            MilestoneMath.birthdayOrdinal(date, togetherStart, status.targetDate)
+        }
+    }
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            CardHeader(
+                title = anniversary.title,
+                isMine = isMine,
+                onDeleteRequest = onDeleteRequest
+            )
+            if (status != null) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = status.headline(),
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = if (status.phase == AnniversaryPhase.TODAY) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurface
+                )
+                if (ordinal != null) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "在一起后陪 TA 过的第 $ordinal 个生日",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "每年 ${date!!.monthValue} 月 ${date.dayOfMonth} 日",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (status.phase == AnniversaryPhase.TODAY) {
+                        Tag(
+                            "今天",
+                            MaterialTheme.colorScheme.primaryContainer,
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    } else {
+                        Tag(
+                            "下一次：${status.targetDate.monthValue} 月 ${status.targetDate.dayOfMonth} 日",
+                            MaterialTheme.colorScheme.secondaryContainer,
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CountdownCard(
+    anniversary: AnniversaryEntity,
+    isMine: Boolean,
+    today: LocalDate,
+    onDeleteRequest: () -> Unit
+) {
+    val date = remember(anniversary.date) { AnniversaryMath.parseDate(anniversary.date) }
+    val status = remember(date, today) { date?.let { AnniversaryMath.status(it, false, today) } }
+    val achieved = status?.phase == AnniversaryPhase.PAST
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            CardHeader(
+                title = anniversary.title,
+                isMine = isMine,
+                onDeleteRequest = onDeleteRequest
+            )
+            if (status != null) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = when {
+                        status.phase == AnniversaryPhase.TODAY -> "就是今天"
+                        achieved -> "已经过去 ${status.days} 天"
+                        else -> "还有 ${status.days} 天"
+                    },
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = when {
+                        status.phase == AnniversaryPhase.TODAY -> MaterialTheme.colorScheme.primary
+                        achieved -> MaterialTheme.colorScheme.onSurfaceVariant
+                        else -> MaterialTheme.colorScheme.onSurface
+                    }
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = formatDate(date!!),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    when {
+                        achieved -> Tag(
+                            "已达成",
+                            MaterialTheme.colorScheme.surfaceVariant,
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        status.phase == AnniversaryPhase.TODAY -> Tag(
+                            "约定的日子",
+                            MaterialTheme.colorScheme.primaryContainer,
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        else -> Tag(
+                            "约定倒计时",
+                            MaterialTheme.colorScheme.tertiaryContainer,
+                            MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OtherCard(
+    anniversary: AnniversaryEntity,
+    isMine: Boolean,
+    today: LocalDate,
+    onDeleteRequest: () -> Unit
+) {
+    val date = remember(anniversary.date) { AnniversaryMath.parseDate(anniversary.date) }
+    val status = remember(date, anniversary.repeatYearly, today) {
+        date?.let { AnniversaryMath.status(it, anniversary.repeatYearly, today) }
+    }
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            CardHeader(
+                title = anniversary.title,
+                isMine = isMine,
+                onDeleteRequest = onDeleteRequest
+            )
+            if (status != null) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = status.headline(),
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = if (status.phase == AnniversaryPhase.TODAY) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = formatDate(date!!),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Tag(
+                        if (anniversary.repeatYearly) "每年重复" else "仅此一次",
+                        if (anniversary.repeatYearly) MaterialTheme.colorScheme.secondaryContainer
+                        else MaterialTheme.colorScheme.surfaceVariant,
+                        if (anniversary.repeatYearly) MaterialTheme.colorScheme.onSecondaryContainer
+                        else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (anniversary.repeatYearly && status.phase != AnniversaryPhase.TODAY) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "下一次：${status.targetDate.year} 年 ${status.targetDate.monthValue} 月 ${status.targetDate.dayOfMonth} 日",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CardHeader(
+    title: String,
+    isMine: Boolean,
+    onDeleteRequest: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Surface(
+                color = if (isMine) MaterialTheme.colorScheme.primaryContainer
+                else MaterialTheme.colorScheme.tertiaryContainer,
+                shape = RoundedCornerShape(50)
+            ) {
+                Text(
+                    text = if (isMine) "我" else "TA",
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (isMine) MaterialTheme.colorScheme.onPrimaryContainer
+                    else MaterialTheme.colorScheme.onTertiaryContainer
+                )
+            }
+            Spacer(Modifier.size(8.dp))
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+        if (isMine) {
+            TextButton(onClick = onDeleteRequest) {
+                Text("删除", color = MaterialTheme.colorScheme.error)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Tag(text: String, container: Color, content: Color) {
+    Surface(color = container, shape = RoundedCornerShape(50)) {
+        Text(
+            text = text,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+            style = MaterialTheme.typography.labelSmall,
+            color = content
+        )
+    }
+}
+
+@Composable
+private fun AnniversaryInputBar(
+    state: AnniversaryUiState,
+    onTitleChange: (String) -> Unit,
+    onDateChange: (String) -> Unit,
+    onKindSelect: (String) -> Unit,
+    onRepeatToggle: () -> Unit,
+    onAdd: () -> Unit
+) {
+    val titleHint = when (state.kind) {
+        AnniversaryKind.TOGETHER -> "在一起的日子"
+        AnniversaryKind.BIRTHDAY -> "TA 的生日 / 我的生日"
+        AnniversaryKind.COUNTDOWN -> "约定，例如 一起去旅行"
+        else -> "名称，例如 第一次见面"
+    }
+    val dateHint = when (state.kind) {
+        AnniversaryKind.TOGETHER -> "2026-12-01"
+        AnniversaryKind.BIRTHDAY -> "2002-05-20"
+        AnniversaryKind.COUNTDOWN -> "2027-01-01"
+        else -> "2026-12-25"
+    }
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shadowElevation = 8.dp
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+        ) {
+            state.error?.let { error ->
+                Text(
+                    text = error,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+                Spacer(Modifier.height(6.dp))
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                KIND_PRESETS.forEach { (kind, label) ->
+                    FilterChip(
+                        selected = state.kind == kind,
+                        onClick = { onKindSelect(kind) },
+                        label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+                        shape = RoundedCornerShape(50),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = state.title,
+                onValueChange = onTitleChange,
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = { Text(titleHint) },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                textStyle = MaterialTheme.typography.bodyMedium
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = state.date,
+                    onValueChange = onDateChange,
+                    modifier = Modifier.weight(1f),
+                    placeholder = { Text(dateHint) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    textStyle = MaterialTheme.typography.bodyMedium
+                )
+                if (state.kind == AnniversaryKind.OTHER) {
+                    Spacer(Modifier.size(8.dp))
+                    FilterChip(
+                        selected = state.repeatYearly,
+                        onClick = onRepeatToggle,
+                        label = { Text("每年", style = MaterialTheme.typography.labelMedium) },
+                        shape = RoundedCornerShape(50),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    )
+                }
+                Spacer(Modifier.size(8.dp))
+                Button(
+                    onClick = onAdd,
+                    enabled = state.title.isNotBlank() && state.date.isNotBlank() && !state.saving,
+                    modifier = Modifier.height(54.dp),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    if (state.saving) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Text("保存")
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatDate(date: LocalDate): String =
+    "%04d.%02d.%02d".format(date.year, date.monthValue, date.dayOfMonth)
 
 /** 跨零点自动刷新“今天”：回到前台时重算，并定时到下个本地零点（多等 0.5s 兜底）。 */
 @Composable
@@ -226,226 +788,4 @@ private fun rememberToday(): LocalDate {
         }
     }
     return today.value
-}
-
-@Composable
-private fun EmptyAnniversaries(modifier: Modifier = Modifier) {
-    Column(
-        modifier = modifier.padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text(
-            text = "·  ·  ·",
-            style = MaterialTheme.typography.headlineMedium,
-            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
-            letterSpacing = 6.sp
-        )
-        Spacer(Modifier.height(14.dp))
-        Text(
-            text = "还没有纪念日",
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onSurface
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = "把在一起的日子、生日或下一次旅行加进来，\n底下会算出还有多少天",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-            lineHeight = 22.sp
-        )
-    }
-}
-
-@Composable
-private fun AnniversaryCard(
-    anniversary: AnniversaryEntity,
-    isMine: Boolean,
-    today: LocalDate,
-    onDeleteRequest: () -> Unit
-) {
-    val date = remember(anniversary.date) { AnniversaryMath.parseDate(anniversary.date) }
-    val status = remember(date, anniversary.repeatYearly, today) {
-        date?.let { AnniversaryMath.status(it, anniversary.repeatYearly, today) }
-    }
-
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Surface(
-                        color = if (isMine) MaterialTheme.colorScheme.primaryContainer
-                        else MaterialTheme.colorScheme.tertiaryContainer,
-                        shape = RoundedCornerShape(50)
-                    ) {
-                        Text(
-                            text = if (isMine) "我" else "TA",
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (isMine) MaterialTheme.colorScheme.onPrimaryContainer
-                            else MaterialTheme.colorScheme.onTertiaryContainer
-                        )
-                    }
-                    Spacer(Modifier.size(8.dp))
-                    Text(
-                        text = anniversary.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-                if (isMine) {
-                    TextButton(onClick = onDeleteRequest) {
-                        Text("删除", color = MaterialTheme.colorScheme.error)
-                    }
-                }
-            }
-
-            if (status != null) {
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    text = status.headline(),
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = if (status.phase == AnniversaryPhase.TODAY) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    }
-                )
-            }
-
-            Spacer(Modifier.height(10.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = anniversary.date.replace("-", "."),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Surface(
-                    color = if (anniversary.repeatYearly) MaterialTheme.colorScheme.secondaryContainer
-                    else MaterialTheme.colorScheme.surfaceVariant,
-                    shape = RoundedCornerShape(50)
-                ) {
-                    Text(
-                        text = if (anniversary.repeatYearly) "每年重复" else "仅此一次",
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (anniversary.repeatYearly) MaterialTheme.colorScheme.onSecondaryContainer
-                        else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            status?.let { st ->
-                if (anniversary.repeatYearly && st.phase != AnniversaryPhase.TODAY) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = "下一次：${st.targetDate.year} 年 ${st.targetDate.monthValue} 月 ${st.targetDate.dayOfMonth} 日",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                } else if (anniversary.repeatYearly) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = "今年的这一天又到了",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AnniversaryInputBar(
-    state: AnniversaryUiState,
-    onTitleChange: (String) -> Unit,
-    onDateChange: (String) -> Unit,
-    onRepeatToggle: () -> Unit,
-    onAdd: () -> Unit
-) {
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shadowElevation = 8.dp
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp)
-        ) {
-            state.error?.let { error ->
-                Text(
-                    text = error,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error
-                )
-                Spacer(Modifier.height(6.dp))
-            }
-            OutlinedTextField(
-                value = state.title,
-                onValueChange = onTitleChange,
-                modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("纪念日名称，例如 在一起的日子") },
-                singleLine = true,
-                shape = RoundedCornerShape(16.dp),
-                textStyle = MaterialTheme.typography.bodyMedium
-            )
-            Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
-                    value = state.date,
-                    onValueChange = onDateChange,
-                    modifier = Modifier.weight(1f),
-                    placeholder = { Text("2026-12-25") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
-                    textStyle = MaterialTheme.typography.bodyMedium
-                )
-                Spacer(Modifier.size(8.dp))
-                FilterChip(
-                    selected = state.repeatYearly,
-                    onClick = onRepeatToggle,
-                    label = { Text("每年", style = MaterialTheme.typography.labelMedium) },
-                    shape = RoundedCornerShape(50),
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                )
-                Spacer(Modifier.size(8.dp))
-                Button(
-                    onClick = onAdd,
-                    enabled = state.title.isNotBlank() && state.date.isNotBlank() && !state.saving,
-                    modifier = Modifier.height(54.dp),
-                    shape = RoundedCornerShape(16.dp)
-                ) {
-                    if (state.saving) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            strokeWidth = 2.dp
-                        )
-                    } else {
-                        Text("保存")
-                    }
-                }
-            }
-        }
-    }
 }
