@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.eventflow.couple.EventFlowApp
 import com.eventflow.couple.data.ApiException
 import com.eventflow.couple.data.ImageCompressor
+import com.eventflow.couple.data.PhotoUrlCache
 import com.eventflow.couple.data.toUserMessage
 import com.eventflow.couple.data.db.AnniversaryEntity
 import com.eventflow.couple.data.db.AnniversaryKind
@@ -19,6 +20,7 @@ import com.eventflow.couple.sync.ReminderScheduler
 import com.eventflow.couple.widget.TimelineWidgetProvider
 import com.eventflow.couple.widget.WidgetSnapshot
 import com.eventflow.couple.widget.WidgetSnapshotStore
+import coil.Coil
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -141,6 +143,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _photoUrls.value = emptyMap()
                     _anniversary.value = AnniversaryUiState()
                     photoRefreshAt.clear()
+                } else if (state is SessionState.LoggedIn && _photoUrls.value.isEmpty()) {
+                    // 冷启动预填上次的签名链接：Coil 按 fileId 命中磁盘缓存即可秒显；
+                    // 已过期的链接若缓存未命中会加载失败，走 onPhotoExpired 自动换新链接。
+                    val cached = PhotoUrlCache(getApplication()).load()
+                    if (cached.isNotEmpty()) _photoUrls.value = cached
                 }
             }
         }
@@ -294,6 +301,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun logout() {
         viewModelScope.launch {
             repo.logout()
+            val app = getApplication<Application>()
+            PhotoUrlCache(app).clear()
+            withContext(Dispatchers.IO) {
+                // 私密照片缓存随登出清掉，避免换账号后残留
+                val loader = Coil.imageLoader(app)
+                loader.memoryCache?.clear()
+                loader.diskCache?.clear()
+            }
         }
     }
 
@@ -504,6 +519,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val fetched = repo.photoDownloadUrls(missing)
                 if (fetched.isNotEmpty()) {
                     _photoUrls.update { it + fetched }
+                    PhotoUrlCache(getApplication()).merge(fetched)
                 }
             } catch (_: Throwable) {
                 // 链接获取失败不打断时间线；刷新/重进页面会再试
@@ -514,10 +530,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** 刷新或草稿同步成功后清掉旧链接（签名约 120 秒过期）并重取当前有效记录的照片链接。 */
     private suspend fun refreshPhotoUrlsAfterSync() {
         try {
-            _photoUrls.value = emptyMap()
             val ids = repo.activePhotoFileIds()
             if (ids.isNotEmpty()) {
-                _photoUrls.value = repo.photoDownloadUrls(ids)
+                val fetched = repo.photoDownloadUrls(ids)
+                if (fetched.isNotEmpty()) {
+                    // 不清空旧链接：签名 URL 变了但 Coil 缓存键是 fileId，界面不会闪占位或重新下载
+                    _photoUrls.update { it + fetched }
+                    PhotoUrlCache(getApplication()).merge(fetched)
+                }
             }
         } catch (_: Throwable) {
             // 照片链接失败不影响文字时间线刷新
@@ -538,6 +558,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val fetched = repo.photoDownloadUrls(listOf(fileId))
                 if (fetched.containsKey(fileId)) {
                     _photoUrls.update { it + fetched }
+                    PhotoUrlCache(getApplication()).merge(fetched)
                 }
             } catch (_: Throwable) {
                 // 网络失败时保持占位，下次刷新/再次触发会重试

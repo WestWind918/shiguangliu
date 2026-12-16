@@ -41,11 +41,13 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -53,6 +55,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.eventflow.couple.data.db.RecordEntity
 import com.eventflow.couple.data.db.RecordSyncState
 import com.eventflow.couple.data.db.SessionEntity
@@ -289,6 +292,7 @@ private fun RecordCard(
     photoUrls: Map<String, String>,
     onPhotoExpired: (String) -> Unit
 ) {
+    val context = LocalContext.current
     val photoIds = remember(record.photoFileIdsJson) { parsePhotoIds(record.photoFileIdsJson) }
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -356,16 +360,27 @@ private fun RecordCard(
                     photoIds.forEach { fileId ->
                         val url = photoUrls[fileId]
                         if (url != null) {
-                            AsyncImage(
-                                model = url,
-                                contentDescription = "记录照片",
-                                modifier = Modifier
-                                    .size(150.dp)
-                                    .clip(RoundedCornerShape(14.dp)),
-                                contentScale = ContentScale.Crop,
-                                // 签名链接约 2 分钟过期：加载失败自动重取新链接（VM 内 15s 节流）
-                                onError = { onPhotoExpired(fileId) }
-                            )
+                            // 签名 URL 每次刷新都变：用 fileId 作 Coil 缓存键，内存/磁盘缓存跨签名复用，
+                            // 否则每次进 App 都是新 URL → 缓存 miss → 重新下载一遍。
+                            key(fileId) {
+                                val request = remember(url) {
+                                    ImageRequest.Builder(context)
+                                        .data(url)
+                                        .memoryCacheKey("record-photo:$fileId")
+                                        .diskCacheKey("record-photo:$fileId")
+                                        .build()
+                                }
+                                AsyncImage(
+                                    model = request,
+                                    contentDescription = "记录照片",
+                                    modifier = Modifier
+                                        .size(150.dp)
+                                        .clip(RoundedCornerShape(14.dp)),
+                                    contentScale = ContentScale.Crop,
+                                    // 签名链接约 2 分钟过期：加载失败自动重取新链接（VM 内 15s 节流）
+                                    onError = { onPhotoExpired(fileId) }
+                                )
+                            }
                         } else {
                             Box(
                                 modifier = Modifier
