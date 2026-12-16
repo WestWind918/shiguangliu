@@ -24,9 +24,10 @@ const PHOTO_BODY_BYTES = 3 * 1024 * 1024;
 const PHOTO_MAX_BYTES = 2 * 1024 * 1024;
 // CloudBase COS_URL 签名实际固定 120 秒（maxAge 更大也会被平台钳制为 120s）
 const PHOTO_URL_MAX_AGE = 120;
-const EXPORT_SCHEMA_VERSION = 3;
+const EXPORT_SCHEMA_VERSION = 4;
 // 纪念日类型（M8）：在一起起始日 / 生日 / 约定倒计时 / 其他
 const ANNIVERSARY_KINDS = ['TOGETHER', 'BIRTHDAY', 'COUNTDOWN', 'OTHER'];
+const ANNIVERSARY_BIRTHDAY_FOR = ['SELF', 'PARTNER'];
 const EXPORT_PAGE_SIZE = 100;
 const EXPORT_MAX_ITEMS = 5000;
 const INVITE_TTL_MS = 24 * 60 * 60 * 1000;
@@ -641,6 +642,15 @@ function parseAnniversaryKind(value) {
   return value;
 }
 
+/** 生日归属：SELF=自己，PARTNER=对方；旧数据/缺省按 PARTNER。仅 BIRTHDAY 有意义。 */
+function parseBirthdayFor(value) {
+  if (value === undefined || value === null || value === '') return 'PARTNER';
+  if (typeof value !== 'string' || !ANNIVERSARY_BIRTHDAY_FOR.includes(value)) {
+    throw new ApiError(400, 'INVALID_FIELD', 'birthdayFor 不合法');
+  }
+  return value;
+}
+
 /** 一个情侣空间只允许一条有效的「在一起起始日」（TOGETHER）。 */
 async function ensureSingleTogether(coupleId, selfId) {
   const res = await db
@@ -660,6 +670,7 @@ async function handleAnniversaryUpsert(user, body) {
   const title = requireText(body.title, 'title', 100);
   const date = requireDate(body.date, 'date');
   const kind = parseAnniversaryKind(body.kind);
+  const birthdayFor = kind === 'BIRTHDAY' ? parseBirthdayFor(body.birthdayFor) : '';
   // 类型决定重复规则：在一起/生日按年重复，倒计时一次性；其他沿用用户选择
   const requestedRepeat = body.repeatYearly === undefined ? false : Boolean(body.repeatYearly);
   const repeatYearly =
@@ -684,7 +695,7 @@ async function handleAnniversaryUpsert(user, body) {
     if (kind === 'TOGETHER') {
       await ensureSingleTogether(membership.coupleId, id);
     }
-    const patch = { title, date, repeatYearly, kind, updatedAt: now };
+    const patch = { title, date, repeatYearly, kind, birthdayFor, updatedAt: now };
     await db.collection('anniversaries').doc(id).update(patch);
     return { anniversary: Object.assign({}, existing, patch) };
   }
@@ -699,6 +710,7 @@ async function handleAnniversaryUpsert(user, body) {
     date,
     repeatYearly,
     kind,
+    birthdayFor,
     createdAt: now,
     updatedAt: now,
     deleted: false,
@@ -1133,18 +1145,23 @@ async function handleExport(user) {
     deleted: Boolean(r.deleted),
     deletedAt: r.deletedAt === undefined ? null : r.deletedAt,
   }));
-  const anniversaryItems = anniversaries.map((a) => ({
-    id: a._id,
-    ownerUid: a.ownerUid,
-    title: a.title || '',
-    date: a.date || '',
-    repeatYearly: Boolean(a.repeatYearly),
-    kind: ANNIVERSARY_KINDS.includes(a.kind) ? a.kind : 'OTHER',
-    createdAt: a.createdAt || 0,
-    updatedAt: a.updatedAt || 0,
-    deleted: Boolean(a.deleted),
-    deletedAt: a.deletedAt === undefined ? null : a.deletedAt,
-  }));
+  const anniversaryItems = anniversaries.map((a) => {
+    const kind = ANNIVERSARY_KINDS.includes(a.kind) ? a.kind : 'OTHER';
+    return {
+      id: a._id,
+      ownerUid: a.ownerUid,
+      title: a.title || '',
+      date: a.date || '',
+      repeatYearly: Boolean(a.repeatYearly),
+      kind,
+      // 生日归属：SELF=自己 / PARTNER=对方；非生日为空串
+      birthdayFor: kind === 'BIRTHDAY' ? (a.birthdayFor === 'SELF' ? 'SELF' : 'PARTNER') : '',
+      createdAt: a.createdAt || 0,
+      updatedAt: a.updatedAt || 0,
+      deleted: Boolean(a.deleted),
+      deletedAt: a.deletedAt === undefined ? null : a.deletedAt,
+    };
+  });
   const photoItems = photos.map((p) => ({
     id: p._id,
     fileId: p.fileId,

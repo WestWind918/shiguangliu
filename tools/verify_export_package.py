@@ -5,14 +5,15 @@
   python tools/verify_export_package.py <export.zip> [--restore-dir DIR]
 
 校验内容：
-  1. manifest.json / data.json 的 schemaVersion 一致且为 3，app/packageName 正确；
+  1. manifest.json / data.json 的 schemaVersion 一致且为 4，app/packageName 正确；
   2. manifest.files 覆盖且仅覆盖压缩包内除 manifest.json 外的全部文件，字节数与 SHA-256 全部一致；
   3. counts 与 data.json 实际数组长度、软删除数量一致；
   4. id 唯一、成员引用（authorUid/ownerUid/exportedByUid）都在 members 中，
      记录的 photoFileIds 均能在 photos 中找到；每张照片在包内有对应原图且大小/哈希一致；
   5. 不含疑似凭据字段（Bearer / access_token / refresh_token 等）；
   6. M9 悄悄话：id 唯一、双方为成员、unlockAt 晚于写入时间；locked=true 的条目必须
-     不带正文与图片（导出时未拆封的只留占位）；未 locked 的图片必须能在 photos 找到。
+     不带正文与图片（导出时未拆封的只留占位）；未 locked 的图片必须能在 photos 找到；
+  7. 生日（BIRTHDAY）必须带 birthdayFor=SELF/PARTNER；非生日该字段为空。
 
 --restore-dir DIR 会在另一台设备（电脑）上完整还原：
   写出 data.json、manifest.json、photos/ 原图，并生成 restored.sqlite
@@ -27,7 +28,7 @@ import sqlite3
 import sys
 import zipfile
 
-EXPECTED_SCHEMA = 3
+EXPECTED_SCHEMA = 4
 ANNIVERSARY_KINDS = {"TOGETHER", "BIRTHDAY", "COUNTDOWN", "OTHER"}
 PHOTO_KINDS_HINT = ("image/jpeg", "image/png", "image/webp")
 EXPECTED_APP = "时光流"
@@ -208,6 +209,12 @@ def verify(zf: zipfile.ZipFile):
             fail(f"纪念日 {aid} ownerUid 不在成员中")
         if a.get("kind") not in ANNIVERSARY_KINDS:
             fail(f"纪念日 {aid} kind 不合法：{a.get('kind')}")
+        bf = a.get("birthdayFor", "")
+        if a.get("kind") == "BIRTHDAY":
+            if bf not in ("SELF", "PARTNER"):
+                fail(f"纪念日 {aid} 生日缺少合法的 birthdayFor：{bf}")
+        elif bf not in ("", None):
+            fail(f"纪念日 {aid} 非生日却带 birthdayFor：{bf}")
 
     for name in ("data.json", "manifest.json"):
         text = zf.read(name).decode("utf-8")
@@ -250,8 +257,8 @@ def restore(zf: zipfile.ZipFile, data, manifest, dest):
         );
         CREATE TABLE anniversaries (
             id TEXT PRIMARY KEY, owner_uid TEXT, title TEXT, date TEXT,
-            repeat_yearly INTEGER, kind TEXT, created_at INTEGER, updated_at INTEGER,
-            deleted INTEGER, deleted_at INTEGER
+            repeat_yearly INTEGER, kind TEXT, birthday_for TEXT,
+            created_at INTEGER, updated_at INTEGER, deleted INTEGER, deleted_at INTEGER
         );
         CREATE TABLE photos (
             id TEXT PRIMARY KEY, file_id TEXT, content_type TEXT, size INTEGER,
@@ -282,11 +289,13 @@ def restore(zf: zipfile.ZipFile, data, manifest, dest):
             ),
         )
     for a in data["anniversaries"]:
+        kind = a.get("kind", "OTHER")
+        birthday_for = a.get("birthdayFor") or ("PARTNER" if kind == "BIRTHDAY" else "")
         cur.execute(
-            "INSERT INTO anniversaries VALUES (?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO anniversaries VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (
                 a["id"], a["ownerUid"], a.get("title", ""), a.get("date", ""),
-                1 if a.get("repeatYearly") else 0, a.get("kind", "OTHER"),
+                1 if a.get("repeatYearly") else 0, kind, birthday_for,
                 a.get("createdAt"), a.get("updatedAt"),
                 1 if a.get("deleted") else 0, a.get("deletedAt"),
             ),
