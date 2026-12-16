@@ -137,13 +137,21 @@ private fun AppRoot(
             } else {
                 val anniversaries by vm.anniversaries.collectAsStateWithLifecycle()
                 val anniversary by vm.anniversary.collectAsStateWithLifecycle()
+                val profiles by vm.memberProfiles.collectAsStateWithLifecycle()
+                val whispers by vm.whispers.collectAsStateWithLifecycle()
+                val profileState by vm.profile.collectAsStateWithLifecycle()
+                val whisperState by vm.whisper.collectAsStateWithLifecycle()
                 val photoUrls by vm.photoUrls.collectAsStateWithLifecycle()
                 HomeScreen(
                     session = session,
                     records = records,
                     anniversaries = anniversaries,
+                    profiles = profiles,
+                    whispers = whispers,
                     timeline = timeline,
                     anniversaryState = anniversary,
+                    profileState = profileState,
+                    whisperState = whisperState,
                     photoUrls = photoUrls,
                     events = vm.events,
                     requestedPage = requestedPage,
@@ -166,7 +174,21 @@ private fun AppRoot(
                     onAnniversaryKindSelect = vm::selectAnniversaryKind,
                     onAnniversaryRepeatToggle = vm::toggleAnniversaryRepeat,
                     onAnniversaryAdd = vm::addAnniversary,
-                    onAnniversaryDelete = vm::deleteAnniversary
+                    onAnniversaryDelete = vm::deleteAnniversary,
+                    onUploadAvatar = { uri -> vm.updateProfileImage(uri, avatar = true) },
+                    onUploadBackground = { uri -> vm.updateProfileImage(uri, avatar = false) },
+                    onSaveNickname = vm::updatePartnerNickname,
+                    onRefreshWhispers = vm::refreshWhispers,
+                    onOpenWhisper = vm::openWhisper,
+                    onDeleteWhisper = vm::deleteWhisper,
+                    onWhisperDraftChange = vm::updateWhisperDraft,
+                    onWhisperPresetSelect = vm::selectWhisperPreset,
+                    onWhisperCustomDateChange = vm::updateWhisperCustomDate,
+                    onWhisperCustomTimeChange = vm::updateWhisperCustomTime,
+                    onWhisperPickPhoto = vm::attachWhisperPhoto,
+                    onWhisperRemovePhoto = vm::removeWhisperPhoto,
+                    onSubmitWhisper = vm::submitWhisper,
+                    onResetWhisperForm = vm::resetWhisperForm
                 )
             }
         }

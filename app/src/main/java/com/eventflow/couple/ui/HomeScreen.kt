@@ -36,8 +36,10 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.eventflow.couple.R
 import com.eventflow.couple.data.db.AnniversaryEntity
+import com.eventflow.couple.data.db.MemberProfileEntity
 import com.eventflow.couple.data.db.RecordEntity
 import com.eventflow.couple.data.db.SessionEntity
+import com.eventflow.couple.data.db.WhisperEntity
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
 
@@ -52,8 +54,12 @@ fun HomeScreen(
     session: SessionEntity,
     records: List<RecordEntity>,
     anniversaries: List<AnniversaryEntity>,
+    profiles: List<MemberProfileEntity>,
+    whispers: List<WhisperEntity>,
     timeline: TimelineUiState,
     anniversaryState: AnniversaryUiState,
+    profileState: ProfileUiState,
+    whisperState: WhisperUiState,
     photoUrls: Map<String, String>,
     events: SharedFlow<String>,
     requestedPage: Int?,
@@ -76,11 +82,25 @@ fun HomeScreen(
     onAnniversaryKindSelect: (String) -> Unit,
     onAnniversaryRepeatToggle: () -> Unit,
     onAnniversaryAdd: () -> Unit,
-    onAnniversaryDelete: (String) -> Unit
+    onAnniversaryDelete: (String) -> Unit,
+    onUploadAvatar: (Uri) -> Unit,
+    onUploadBackground: (Uri) -> Unit,
+    onSaveNickname: (String) -> Unit,
+    onRefreshWhispers: () -> Unit,
+    onOpenWhisper: (String) -> Unit,
+    onDeleteWhisper: (String) -> Unit,
+    onWhisperDraftChange: (String) -> Unit,
+    onWhisperPresetSelect: (Int) -> Unit,
+    onWhisperCustomDateChange: (String) -> Unit,
+    onWhisperCustomTimeChange: (String) -> Unit,
+    onWhisperPickPhoto: (Uri) -> Unit,
+    onWhisperRemovePhoto: () -> Unit,
+    onSubmitWhisper: () -> Unit,
+    onResetWhisperForm: () -> Unit
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    val pagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { 3 })
     val pendingCount = remember(records) {
         records.count { it.syncState != com.eventflow.couple.data.db.RecordSyncState.SYNCED }
     }
@@ -100,7 +120,7 @@ fun HomeScreen(
     // 通知点击 / 小组件等外部入口请求切页
     LaunchedEffect(requestedPage) {
         val target = requestedPage ?: return@LaunchedEffect
-        if (target in 0..1) pagerState.animateScrollToPage(target)
+        if (target in 0..2) pagerState.animateScrollToPage(target)
         onPageRequestConsumed()
     }
 
@@ -167,6 +187,19 @@ fun HomeScreen(
                     label = { Text("纪念日", style = MaterialTheme.typography.labelMedium) },
                     colors = colors
                 )
+                NavigationBarItem(
+                    selected = pagerState.currentPage == 2,
+                    onClick = { scope.launch { pagerState.animateScrollToPage(2) } },
+                    icon = {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_tab_profile),
+                            contentDescription = "我的",
+                            modifier = Modifier.size(22.dp)
+                        )
+                    },
+                    label = { Text("我的", style = MaterialTheme.typography.labelMedium) },
+                    colors = colors
+                )
             }
             }
         }
@@ -184,16 +217,16 @@ fun HomeScreen(
                     0 -> TimelineScreen(
                         session = session,
                         records = records,
+                        profiles = profiles,
+                        partnerNickname = session.partnerNickname,
                         state = timeline,
                         pendingCount = pendingCount,
                         photoUrls = photoUrls,
                         onRefresh = onRefresh,
                         onRetryPending = onRetryPending,
-                        onExport = onExport,
                         onDraftChange = onDraftChange,
                         onMoodSelect = onMoodSelect,
                         onSend = onSend,
-                        onLogout = onLogout,
                         onPickPhoto = onPickPhoto,
                         onRemovePhoto = onRemovePhoto,
                         onPhotosNeeded = onPhotosNeeded,
@@ -214,6 +247,33 @@ fun HomeScreen(
                         onDelete = onAnniversaryDelete,
                         onOpenForm = onOpenAnniversaryForm,
                         onCloseForm = onCloseAnniversaryForm
+                    )
+                    2 -> ProfileScreen(
+                        session = session,
+                        profiles = profiles,
+                        whispers = whispers,
+                        photoUrls = photoUrls,
+                        profileState = profileState,
+                        whisperState = whisperState,
+                        exporting = timeline.exporting,
+                        onUploadAvatar = onUploadAvatar,
+                        onUploadBackground = onUploadBackground,
+                        onSaveNickname = onSaveNickname,
+                        onPhotosNeeded = onPhotosNeeded,
+                        onPhotoExpired = onPhotoExpired,
+                        onRefreshWhispers = onRefreshWhispers,
+                        onOpenWhisper = onOpenWhisper,
+                        onDeleteWhisper = onDeleteWhisper,
+                        onExport = onExport,
+                        onLogout = onLogout,
+                        onWhisperDraftChange = onWhisperDraftChange,
+                        onWhisperPresetSelect = onWhisperPresetSelect,
+                        onWhisperCustomDateChange = onWhisperCustomDateChange,
+                        onWhisperCustomTimeChange = onWhisperCustomTimeChange,
+                        onWhisperPickPhoto = onWhisperPickPhoto,
+                        onWhisperRemovePhoto = onWhisperRemovePhoto,
+                        onSubmitWhisper = onSubmitWhisper,
+                        onResetWhisperForm = onResetWhisperForm
                     )
                 }
             }

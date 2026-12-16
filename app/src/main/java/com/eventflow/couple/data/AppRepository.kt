@@ -2,8 +2,10 @@ package com.eventflow.couple.data
 
 import com.eventflow.couple.data.db.AnniversaryEntity
 import com.eventflow.couple.data.db.AppDatabase
+import com.eventflow.couple.data.db.MemberProfileEntity
 import com.eventflow.couple.data.db.RecordEntity
 import com.eventflow.couple.data.db.SessionEntity
+import com.eventflow.couple.data.db.WhisperEntity
 import com.eventflow.couple.sync.ExportManager
 import com.eventflow.couple.sync.ExportResult
 import com.eventflow.couple.sync.InviteInfo
@@ -26,6 +28,8 @@ class AppRepository(
     val session: Flow<SessionEntity?> = dao.observeSession()
     val records: Flow<List<RecordEntity>> = dao.observeRecords()
     val anniversaries: Flow<List<AnniversaryEntity>> = dao.observeAnniversaries()
+    val memberProfiles: Flow<List<MemberProfileEntity>> = dao.observeMemberProfiles()
+    val whispers: Flow<List<WhisperEntity>> = dao.observeWhispers()
 
     suspend fun sendEmailCode(email: String): String = auth.sendEmailCode(email)
 
@@ -67,4 +71,23 @@ class AppRepository(
 
     /** M7 导出：拉快照 + 下载原图 + 打 zip 写入下载目录。 */
     suspend fun exportPackage(): ExportResult = exporter.exportPackage()
+
+    // ---------------------------------------------------------------------
+    // M9：资料与悄悄话
+    // ---------------------------------------------------------------------
+
+    suspend fun updateProfile(
+        partnerNickname: String? = null,
+        avatarFileId: String? = null,
+        backgroundFileId: String? = null
+    ) = sync.updateProfile(partnerNickname, avatarFileId, backgroundFileId)
+
+    suspend fun refreshWhispers() = sync.refreshWhispers()
+
+    suspend fun createWhisper(content: String, photoFileId: String?, unlockAt: Long): WhisperEntity =
+        sync.createWhisper(content, photoFileId, unlockAt)
+
+    suspend fun openWhisper(id: String): WhisperEntity = sync.openWhisper(id)
+
+    suspend fun deleteWhisper(id: String) = sync.deleteWhisper(id)
 }

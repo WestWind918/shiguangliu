@@ -11,11 +11,14 @@ import com.eventflow.couple.data.PhotoUrlCache
 import com.eventflow.couple.data.toUserMessage
 import com.eventflow.couple.data.db.AnniversaryEntity
 import com.eventflow.couple.data.db.AnniversaryKind
+import com.eventflow.couple.data.db.MemberProfileEntity
 import com.eventflow.couple.data.db.RecordEntity
 import com.eventflow.couple.data.db.RecordSyncState
 import com.eventflow.couple.data.db.SessionEntity
+import com.eventflow.couple.data.db.WhisperEntity
 import com.eventflow.couple.domain.AnniversaryMath
 import com.eventflow.couple.domain.AnniversaryPhase
+import com.eventflow.couple.domain.WhisperPresets
 import com.eventflow.couple.sync.ReminderScheduler
 import com.eventflow.couple.widget.TimelineWidgetProvider
 import com.eventflow.couple.widget.WidgetSnapshot
@@ -38,6 +41,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.ZoneId
 
 sealed interface SessionState {
     data object Loading : SessionState
@@ -91,6 +96,29 @@ data class AnniversaryUiState(
     val formOpen: Boolean = false
 )
 
+/** 「我的」页资料编辑状态（M9）。 */
+data class ProfileUiState(
+    val uploadingAvatar: Boolean = false,
+    val uploadingBackground: Boolean = false,
+    val savingNickname: Boolean = false,
+    val error: String? = null
+)
+
+/** 悄悄话写信表单状态（M9）。 */
+data class WhisperUiState(
+    val draft: String = "",
+    val attachedFileId: String? = null,
+    val attachedPreviewUri: String? = null,
+    val attachingPhoto: Boolean = false,
+    val preset: Int = WhisperPresets.ONE_HOUR,
+    val customDate: String = "",
+    val customTime: String = "",
+    val sending: Boolean = false,
+    val openingId: String? = null,
+    val deletingId: String? = null,
+    val error: String? = null
+)
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repo = (application as EventFlowApp).repository
@@ -103,6 +131,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val anniversaries: StateFlow<List<AnniversaryEntity>> = repo.anniversaries
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val memberProfiles: StateFlow<List<MemberProfileEntity>> = repo.memberProfiles
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val whispers: StateFlow<List<WhisperEntity>> = repo.whispers
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     private val _login = MutableStateFlow(LoginUiState())
@@ -124,6 +158,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _anniversary = MutableStateFlow(AnniversaryUiState())
     val anniversary: StateFlow<AnniversaryUiState> = _anniversary.asStateFlow()
 
+    private val _profile = MutableStateFlow(ProfileUiState())
+    val profile: StateFlow<ProfileUiState> = _profile.asStateFlow()
+
+    private val _whisper = MutableStateFlow(WhisperUiState())
+    val whisper: StateFlow<WhisperUiState> = _whisper.asStateFlow()
+
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val events: SharedFlow<String> = _events.asSharedFlow()
 
@@ -144,6 +184,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _timeline.value = TimelineUiState()
                     _photoUrls.value = emptyMap()
                     _anniversary.value = AnniversaryUiState()
+                    _profile.value = ProfileUiState()
+                    _whisper.value = WhisperUiState()
                     photoRefreshAt.clear()
                 } else if (state is SessionState.LoggedIn && _photoUrls.value.isEmpty()) {
                     // 冷启动预填上次的签名链接：Coil 按 fileId 命中磁盘缓存即可秒显；
@@ -730,6 +772,189 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 ReminderScheduler.runNow(getApplication())
                 _events.tryEmit("纪念日已删除")
             } catch (e: Throwable) {
+                _events.tryEmit(e.toUserMessage())
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 我的：头像 / 名片背景 / 对 TA 的称呼（M9）
+    // ---------------------------------------------------------------------
+
+    /** 换头像或名片背景：压缩 ≤1.9MB → 上传云存储 → profile 记 fileId。 */
+    fun updateProfileImage(uri: Uri, avatar: Boolean) {
+        val state = _profile.value
+        if (state.uploadingAvatar || state.uploadingBackground) return
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            _profile.value = if (avatar) {
+                state.copy(uploadingAvatar = true, error = null)
+            } else {
+                state.copy(uploadingBackground = true, error = null)
+            }
+            try {
+                val bytes = withContext(Dispatchers.IO) {
+                    ImageCompressor.compressToJpeg(app, uri)
+                }
+                val fileId = repo.uploadPhoto(bytes)
+                repo.updateProfile(
+                    avatarFileId = if (avatar) fileId else null,
+                    backgroundFileId = if (avatar) null else fileId
+                )
+                _profile.value = ProfileUiState()
+                _events.tryEmit(if (avatar) "头像已更新" else "名片背景已更新")
+            } catch (e: Throwable) {
+                _profile.value = _profile.value.copy(
+                    uploadingAvatar = false,
+                    uploadingBackground = false,
+                    error = e.toUserMessage()
+                )
+                _events.tryEmit(e.toUserMessage())
+            }
+        }
+    }
+
+    /** 设置/清空我对 TA 的称呼（≤16 字；空字符串表示恢复默认「TA」）。 */
+    fun updatePartnerNickname(value: String) {
+        if (_profile.value.savingNickname) return
+        val name = value.trim().take(16)
+        viewModelScope.launch {
+            _profile.value = _profile.value.copy(savingNickname = true, error = null)
+            try {
+                repo.updateProfile(partnerNickname = name)
+                _profile.value = _profile.value.copy(savingNickname = false)
+                _events.tryEmit(if (name.isEmpty()) "已清空称呼，默认显示「TA」" else "已设置对 TA 的称呼：$name")
+            } catch (e: Throwable) {
+                _profile.value = _profile.value.copy(savingNickname = false, error = e.toUserMessage())
+                _events.tryEmit(e.toUserMessage())
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 悄悄话（M9）：写信、拆封、删除
+    // ---------------------------------------------------------------------
+
+    fun updateWhisperDraft(value: String) {
+        if (value.length > 300) return
+        _whisper.value = _whisper.value.copy(draft = value, error = null)
+    }
+
+    fun selectWhisperPreset(index: Int) {
+        _whisper.value = _whisper.value.copy(preset = index, error = null)
+    }
+
+    fun updateWhisperCustomDate(value: String) {
+        val filtered = value.filter { it.isDigit() || it == '-' }.take(10)
+        _whisper.value = _whisper.value.copy(customDate = filtered, error = null)
+    }
+
+    fun updateWhisperCustomTime(value: String) {
+        val filtered = value.filter { it.isDigit() || it == ':' }.take(5)
+        _whisper.value = _whisper.value.copy(customTime = filtered, error = null)
+    }
+
+    fun attachWhisperPhoto(uri: Uri) {
+        if (_whisper.value.attachingPhoto || _whisper.value.sending) return
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            _whisper.value = _whisper.value.copy(attachingPhoto = true, error = null)
+            try {
+                val bytes = withContext(Dispatchers.IO) {
+                    ImageCompressor.compressToJpeg(app, uri)
+                }
+                val fileId = repo.uploadPhoto(bytes)
+                _whisper.value = _whisper.value.copy(
+                    attachingPhoto = false,
+                    attachedFileId = fileId,
+                    attachedPreviewUri = uri.toString()
+                )
+            } catch (e: Throwable) {
+                _whisper.value = _whisper.value.copy(attachingPhoto = false)
+                _events.tryEmit(e.toUserMessage())
+            }
+        }
+    }
+
+    fun removeWhisperPhoto() {
+        if (_whisper.value.attachingPhoto) return
+        _whisper.value = _whisper.value.copy(attachedFileId = null, attachedPreviewUri = null)
+    }
+
+    fun resetWhisperForm() {
+        if (_whisper.value.sending) return
+        _whisper.value = WhisperUiState()
+    }
+
+    fun submitWhisper() {
+        val state = _whisper.value
+        val content = state.draft.trim()
+        if (content.isEmpty() && state.attachedFileId == null) {
+            _whisper.value = state.copy(error = "写一句想说的话，或者放一张照片")
+            return
+        }
+        if (state.sending) return
+        val now = LocalDateTime.now()
+        val unlockAt = WhisperPresets.resolve(
+            state.preset, now, ZoneId.systemDefault(), state.customDate, state.customTime
+        )
+        if (unlockAt == null) {
+            val msg = if (state.preset == WhisperPresets.CUSTOM) {
+                "请填写未来的日期（YYYY-MM-DD）和时间（HH:mm）"
+            } else {
+                "解锁时间必须晚于现在"
+            }
+            _whisper.value = state.copy(error = msg)
+            return
+        }
+        viewModelScope.launch {
+            _whisper.value = _whisper.value.copy(sending = true, error = null)
+            try {
+                repo.createWhisper(content, state.attachedFileId, unlockAt)
+                _whisper.value = WhisperUiState()
+                _events.tryEmit("悄悄话已封存，到时间 TA 才能拆开")
+            } catch (e: Throwable) {
+                _whisper.value = _whisper.value.copy(sending = false, error = e.toUserMessage())
+            }
+        }
+    }
+
+    fun openWhisper(id: String) {
+        if (_whisper.value.openingId != null) return
+        viewModelScope.launch {
+            _whisper.value = _whisper.value.copy(openingId = id)
+            try {
+                repo.openWhisper(id)
+                _whisper.value = _whisper.value.copy(openingId = null)
+                _events.tryEmit("拆开了一封悄悄话")
+            } catch (e: Throwable) {
+                _whisper.value = _whisper.value.copy(openingId = null)
+                _events.tryEmit(e.toUserMessage())
+            }
+        }
+    }
+
+    /** 静默刷新悄悄话列表（进入悄悄话页时调用，失败不弹错）。 */
+    fun refreshWhispers() {
+        viewModelScope.launch {
+            try {
+                repo.refreshWhispers()
+            } catch (_: Throwable) {
+                // 若登录态失效，ApiClient 自己会处理；这里不打断界面
+            }
+        }
+    }
+
+    fun deleteWhisper(id: String) {
+        if (_whisper.value.deletingId != null) return
+        viewModelScope.launch {
+            _whisper.value = _whisper.value.copy(deletingId = id)
+            try {
+                repo.deleteWhisper(id)
+                _whisper.value = _whisper.value.copy(deletingId = null)
+                _events.tryEmit("已删除悄悄话")
+            } catch (e: Throwable) {
+                _whisper.value = _whisper.value.copy(deletingId = null)
                 _events.tryEmit(e.toUserMessage())
             }
         }

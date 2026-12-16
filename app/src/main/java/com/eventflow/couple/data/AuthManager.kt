@@ -125,6 +125,8 @@ class AuthManager(
         dao.clearSession()
         dao.clearRecords()
         dao.clearAnniversaries()
+        dao.clearMemberProfiles()
+        dao.clearWhispers()
     }
 
     suspend fun logout() {

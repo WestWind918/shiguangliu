@@ -8,9 +8,11 @@ import com.eventflow.couple.data.AuthManager
 import com.eventflow.couple.data.db.AnniversaryEntity
 import com.eventflow.couple.data.db.AnniversaryKind
 import com.eventflow.couple.data.db.AppDatabase
+import com.eventflow.couple.data.db.MemberProfileEntity
 import com.eventflow.couple.data.db.RecordEntity
 import com.eventflow.couple.data.db.RecordSyncState
 import com.eventflow.couple.data.db.SessionEntity
+import com.eventflow.couple.data.db.WhisperEntity
 import com.eventflow.couple.data.str
 import org.json.JSONArray
 import org.json.JSONObject
@@ -52,13 +54,34 @@ class SyncManager(
         }.joinToString(",")
         val coupleId = data.str("coupleId").ifEmpty { null }
         val ownerUid = data.optJSONObject("couple")?.str("ownerUid")?.ifEmpty { null }
+        val partnerNickname = data.str("myPartnerNickname")
+
+        // M9：成员资料（头像/名片背景）+ 我对 TA 的称呼
+        val profiles = buildList {
+            if (members != null) {
+                for (i in 0 until members.length()) {
+                    val item = members.optJSONObject(i) ?: continue
+                    val uid = item.str("uid")
+                    if (uid.isEmpty()) continue
+                    add(
+                        MemberProfileEntity(
+                            uid = uid,
+                            avatarFileId = item.str("avatarFileId"),
+                            backgroundFileId = item.str("backgroundFileId")
+                        )
+                    )
+                }
+            }
+        }
+        if (profiles.isNotEmpty()) dao.upsertMemberProfiles(profiles)
 
         updateSession { current ->
             current.copy(
                 coupleId = coupleId,
                 ownerUid = ownerUid ?: current.ownerUid,
                 memberUids = if (memberUids.isNotEmpty()) memberUids else current.memberUids,
-                bootstrapped = true
+                bootstrapped = true,
+                partnerNickname = partnerNickname
             )
         }
         return needCouple
@@ -112,8 +135,97 @@ class SyncManager(
         if (!needCouple && session?.coupleId != null) {
             refreshTimeline()
             refreshAnniversaries()
+            try {
+                refreshWhispers()
+            } catch (e: Throwable) {
+                // 悄悄话刷新失败不阻断主流程；401 仍需上抛触发登录态处理
+                if (e is ApiException && e.httpStatus == 401) throw e
+            }
         }
         return needCouple
+    }
+
+    /** M9：刷新悄悄话列表（未拆封条目服务端只给占位元数据，本地也不会有正文）。 */
+    suspend fun refreshWhispers() {
+        val session = dao.getSession() ?: return
+        val coupleId = session.coupleId ?: return
+        val data = api.get("/whispers")
+        val array = data.optJSONArray("whispers") ?: return
+        val items = buildList {
+            for (i in 0 until array.length()) {
+                val item = array.optJSONObject(i) ?: continue
+                val entity = item.toWhisperEntity(coupleId)
+                if (entity != null) add(entity)
+            }
+        }
+        db.withTransaction {
+            dao.clearWhispers()
+            if (items.isNotEmpty()) dao.upsertWhispers(items)
+        }
+    }
+
+    /** M9：写一封定时解锁的悄悄话（必须联网；失败直接抛出，不进草稿队列）。 */
+    suspend fun createWhisper(content: String, photoFileId: String?, unlockAt: Long): WhisperEntity {
+        val session = dao.getSession()
+            ?: throw ApiException(401, "UNAUTHENTICATED", "请先登录")
+        val coupleId = session.coupleId
+            ?: throw ApiException(403, "NO_COUPLE", "还没有加入情侣空间")
+        val id = UUID.randomUUID().toString()
+        val body = JSONObject()
+            .put("id", id)
+            .put("content", content)
+            .put("unlockAt", unlockAt)
+        if (!photoFileId.isNullOrBlank()) body.put("photoFileId", photoFileId)
+        val data = api.post("/whispers", body)
+        val entity = data.optJSONObject("whisper")?.toWhisperEntity(coupleId)
+            ?: throw IllegalStateException("服务端返回数据异常")
+        dao.upsertWhisper(entity)
+        return entity
+    }
+
+    /** M9：到点后由收件人主动拆封，服务端校验并把正文/图片下发后落库。 */
+    suspend fun openWhisper(id: String): WhisperEntity {
+        val session = dao.getSession()
+            ?: throw ApiException(401, "UNAUTHENTICATED", "请先登录")
+        val coupleId = session.coupleId
+            ?: throw ApiException(403, "NO_COUPLE", "还没有加入情侣空间")
+        val data = api.post("/whispers/open", JSONObject().put("id", id))
+        val entity = data.optJSONObject("whisper")?.toWhisperEntity(coupleId)
+            ?.copy(locked = false, opened = true)
+            ?: throw IllegalStateException("服务端返回数据异常")
+        dao.upsertWhisper(entity)
+        return entity
+    }
+
+    suspend fun deleteWhisper(id: String) {
+        api.post("/whispers/delete", JSONObject().put("id", id))
+        dao.markWhisperDeleted(id, System.currentTimeMillis())
+    }
+
+    /**
+     * M9：更新自己的资料（头像 / 名片背景 / 对 TA 的称呼）。
+     * 传 null 表示不改该字段；传空串表示清除（如取消头像、清空称呼回退成「TA」）。
+     */
+    suspend fun updateProfile(
+        partnerNickname: String? = null,
+        avatarFileId: String? = null,
+        backgroundFileId: String? = null
+    ): JSONObject {
+        val body = JSONObject()
+        if (partnerNickname != null) body.put("partnerNickname", partnerNickname)
+        if (avatarFileId != null) body.put("avatarFileId", avatarFileId)
+        if (backgroundFileId != null) body.put("backgroundFileId", backgroundFileId)
+        val data = api.post("/profile", body)
+        val uid = dao.getSession()?.uid.orEmpty()
+        val avatar = data.str("avatarFileId")
+        val background = data.str("backgroundFileId")
+        updateSession { it.copy(partnerNickname = data.str("partnerNickname")) }
+        if (uid.isNotEmpty()) {
+            dao.upsertMemberProfile(
+                MemberProfileEntity(uid = uid, avatarFileId = avatar, backgroundFileId = background)
+            )
+        }
+        return data
     }
 
     suspend fun createCouple(): String {
@@ -375,3 +487,25 @@ private fun JSONObject.toAnniversaryEntity(): AnniversaryEntity = AnniversaryEnt
     deleted = optBoolean("deleted", false),
     deletedAt = if (isNull("deletedAt")) null else optLong("deletedAt", 0L)
 )
+
+private fun JSONObject.toWhisperEntity(coupleId: String): WhisperEntity? {
+    val id = str("_id").ifEmpty { str("id") }
+    if (id.isEmpty()) return null
+    val openedAt = if (!has("openedAt") || isNull("openedAt")) null else optLong("openedAt", 0L)
+    return WhisperEntity(
+        id = id,
+        coupleId = coupleId,
+        authorUid = str("authorUid"),
+        recipientUid = str("recipientUid"),
+        locked = optBoolean("locked", false),
+        opened = openedAt != null,
+        content = str("content"),
+        photoFileId = str("photoFileId"),
+        unlockAt = optLong("unlockAt", 0L),
+        openedAt = openedAt,
+        createdAt = optLong("createdAt", 0L),
+        updatedAt = optLong("updatedAt", 0L),
+        deleted = optBoolean("deleted", false),
+        deletedAt = if (!has("deletedAt") || isNull("deletedAt")) null else optLong("deletedAt", 0L)
+    )
+}

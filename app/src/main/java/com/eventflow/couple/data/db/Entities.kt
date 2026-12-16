@@ -18,7 +18,10 @@ data class SessionEntity(
     /** 逗号分隔的成员 uid 列表（最多 2 个） */
     val memberUids: String = "",
     /** 是否已经成功拉取过 bootstrap */
-    val bootstrapped: Boolean = false
+    val bootstrapped: Boolean = false,
+    /** M9：我自己给对方设置的称呼（只存本账号的，未设置时为空，显示兜底「TA」） */
+    @ColumnInfo(defaultValue = "")
+    val partnerNickname: String = ""
 )
 
 /**
@@ -83,6 +86,36 @@ data class AnniversaryEntity(
     val date: String,
     val repeatYearly: Boolean = false,
     val kind: String = AnniversaryKind.OTHER,
+    val createdAt: Long,
+    val updatedAt: Long,
+    val deleted: Boolean = false,
+    val deletedAt: Long? = null
+)
+
+/** 成员资料（M9）：头像与名片背景的云存储 fileId（uid 主键）。 */
+@Entity(tableName = "member_profiles")
+data class MemberProfileEntity(
+    @PrimaryKey val uid: String,
+    val avatarFileId: String = "",
+    val backgroundFileId: String = ""
+)
+
+/**
+ * 悄悄话（M9）：收件人未拆封时 locked=true 且 content 为空（服务端不下发正文/图片）；
+ * openedAt 非空表示收件人已拆封（opened=true）。
+ */
+@Entity(tableName = "whispers")
+data class WhisperEntity(
+    @PrimaryKey val id: String,
+    val coupleId: String,
+    val authorUid: String,
+    val recipientUid: String,
+    val locked: Boolean,
+    val opened: Boolean,
+    val content: String,
+    val photoFileId: String,
+    val unlockAt: Long,
+    val openedAt: Long? = null,
     val createdAt: Long,
     val updatedAt: Long,
     val deleted: Boolean = false,

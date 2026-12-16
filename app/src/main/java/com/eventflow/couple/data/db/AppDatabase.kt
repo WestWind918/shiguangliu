@@ -8,8 +8,14 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [SessionEntity::class, RecordEntity::class, AnniversaryEntity::class],
-    version = 3,
+    entities = [
+        SessionEntity::class,
+        RecordEntity::class,
+        AnniversaryEntity::class,
+        MemberProfileEntity::class,
+        WhisperEntity::class
+    ],
+    version = 4,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -48,9 +54,49 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** v4（M9）：session 加 partnerNickname；新增 member_profiles 与 whispers 表。 */
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `session` ADD COLUMN `partnerNickname` TEXT NOT NULL DEFAULT ''"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `member_profiles` (
+                        `uid` TEXT NOT NULL,
+                        `avatarFileId` TEXT NOT NULL,
+                        `backgroundFileId` TEXT NOT NULL,
+                        PRIMARY KEY(`uid`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `whispers` (
+                        `id` TEXT NOT NULL,
+                        `coupleId` TEXT NOT NULL,
+                        `authorUid` TEXT NOT NULL,
+                        `recipientUid` TEXT NOT NULL,
+                        `locked` INTEGER NOT NULL,
+                        `opened` INTEGER NOT NULL,
+                        `content` TEXT NOT NULL,
+                        `photoFileId` TEXT NOT NULL,
+                        `unlockAt` INTEGER NOT NULL,
+                        `openedAt` INTEGER,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        `deleted` INTEGER NOT NULL,
+                        `deletedAt` INTEGER,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun build(context: Context): AppDatabase =
             Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, "eventflow.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .build()
     }
 }

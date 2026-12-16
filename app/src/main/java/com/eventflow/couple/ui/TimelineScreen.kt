@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.eventflow.couple.data.db.MemberProfileEntity
 import com.eventflow.couple.data.db.RecordEntity
 import com.eventflow.couple.data.db.RecordSyncState
 import com.eventflow.couple.data.db.SessionEntity
@@ -73,22 +74,22 @@ private val TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:
 fun TimelineScreen(
     session: SessionEntity,
     records: List<RecordEntity>,
+    profiles: List<MemberProfileEntity>,
+    partnerNickname: String,
     state: TimelineUiState,
     pendingCount: Int,
     photoUrls: Map<String, String>,
     onRefresh: () -> Unit,
     onRetryPending: () -> Unit,
-    onExport: () -> Unit,
     onDraftChange: (String) -> Unit,
     onMoodSelect: (String) -> Unit,
     onSend: () -> Unit,
-    onLogout: () -> Unit,
     onPickPhoto: (Uri) -> Unit,
     onRemovePhoto: () -> Unit,
     onPhotosNeeded: (List<String>) -> Unit,
     onPhotoExpired: (String) -> Unit
 ) {
-    var showLogoutConfirm by remember { mutableStateOf(false) }
+    val profileByUid = remember(profiles) { profiles.associateBy { it.uid } }
     val photoPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
     ) { uri ->
@@ -97,8 +98,13 @@ fun TimelineScreen(
     val recordPhotoIds = remember(records) {
         records.flatMap { parsePhotoIds(it.photoFileIdsJson) }.distinct()
     }
-    LaunchedEffect(recordPhotoIds, photoUrls) {
-        if (recordPhotoIds.isNotEmpty()) onPhotosNeeded(recordPhotoIds)
+    // 记录照片 + 两位成员的头像都要换签名链接（头像在时间线卡片上展示）
+    val avatarFileIds = remember(profiles) {
+        profiles.map { it.avatarFileId }.filter { it.isNotBlank() }
+    }
+    LaunchedEffect(recordPhotoIds, avatarFileIds, photoUrls) {
+        val needed = (recordPhotoIds + avatarFileIds).filter { it.isNotBlank() }.distinct()
+        if (needed.isNotEmpty()) onPhotosNeeded(needed)
     }
 
     Column(
@@ -130,9 +136,6 @@ fun TimelineScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = onRefresh, enabled = !state.refreshing) {
                         Text(if (state.refreshing) "刷新中…" else "刷新")
-                    }
-                    TextButton(onClick = { showLogoutConfirm = true }) {
-                        Text("退出", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
@@ -191,29 +194,12 @@ fun TimelineScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     item(key = "header") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 2.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "共 ${records.size} 条记录 · 下拉可刷新",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            TextButton(
-                                onClick = onExport,
-                                enabled = !state.exporting,
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                            ) {
-                                Text(
-                                    text = if (state.exporting) "导出中…" else "导出",
-                                    style = MaterialTheme.typography.labelMedium
-                                )
-                            }
-                        }
+                        Text(
+                            text = "共 ${records.size} 条记录 · 下拉可刷新",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 2.dp)
+                        )
                     }
                     if (records.isEmpty()) {
                         item(key = "empty") {
@@ -221,9 +207,12 @@ fun TimelineScreen(
                         }
                     } else {
                         items(records, key = { it.id }) { record ->
+                            val mine = record.authorUid == session.uid
                             RecordCard(
                                 record = record,
-                                isMine = record.authorUid == session.uid,
+                                isMine = mine,
+                                authorName = if (mine) "我" else partnerNickname.ifBlank { "TA" },
+                                avatarFileId = profileByUid[record.authorUid]?.avatarFileId.orEmpty(),
                                 photoUrls = photoUrls,
                                 onPhotoExpired = onPhotoExpired
                             )
@@ -246,15 +235,6 @@ fun TimelineScreen(
         )
     }
 
-    if (showLogoutConfirm) {
-        LogoutConfirmDialog(
-            onConfirm = {
-                showLogoutConfirm = false
-                onLogout()
-            },
-            onDismiss = { showLogoutConfirm = false }
-        )
-    }
 }
 
 @Composable
@@ -290,6 +270,8 @@ private fun EmptyTimeline(modifier: Modifier = Modifier) {
 private fun RecordCard(
     record: RecordEntity,
     isMine: Boolean,
+    authorName: String,
+    avatarFileId: String,
     photoUrls: Map<String, String>,
     onPhotoExpired: (String) -> Unit
 ) {
@@ -308,20 +290,22 @@ private fun RecordCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Surface(
-                        color = if (isMine) MaterialTheme.colorScheme.primaryContainer
-                        else MaterialTheme.colorScheme.tertiaryContainer,
-                        shape = RoundedCornerShape(50)
-                    ) {
-                        Text(
-                            text = if (isMine) "我" else "TA",
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (isMine) MaterialTheme.colorScheme.onPrimaryContainer
-                            else MaterialTheme.colorScheme.onTertiaryContainer
-                        )
-                    }
+                    // M9：作者标识 = 头像 + 称呼（本人「我」，对方用我给他设的称呼，未设默认「TA」）
+                    MemberAvatar(
+                        fileId = avatarFileId,
+                        photoUrls = photoUrls,
+                        isMine = isMine,
+                        size = 28.dp,
+                        onPhotoExpired = onPhotoExpired
+                    )
+                    Spacer(Modifier.size(6.dp))
+                    Text(
+                        text = authorName,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isMine) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.tertiary
+                    )
                     Spacer(Modifier.size(8.dp))
                     Text(
                         text = record.date.replace("-", "."),

@@ -65,4 +65,31 @@ interface AppDao {
 
     @Query("UPDATE anniversaries SET deleted = 1, deletedAt = :now, updatedAt = :now WHERE id = :id")
     suspend fun markAnniversaryDeleted(id: String, now: Long)
+
+    @Query("SELECT * FROM member_profiles")
+    fun observeMemberProfiles(): Flow<List<MemberProfileEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMemberProfiles(items: List<MemberProfileEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMemberProfile(item: MemberProfileEntity)
+
+    @Query("DELETE FROM member_profiles")
+    suspend fun clearMemberProfiles()
+
+    @Query("SELECT * FROM whispers WHERE deleted = 0 ORDER BY createdAt DESC LIMIT 100")
+    fun observeWhispers(): Flow<List<WhisperEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertWhispers(items: List<WhisperEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertWhisper(item: WhisperEntity)
+
+    @Query("DELETE FROM whispers")
+    suspend fun clearWhispers()
+
+    @Query("UPDATE whispers SET deleted = 1, deletedAt = :now, updatedAt = :now WHERE id = :id")
+    suspend fun markWhisperDeleted(id: String, now: Long)
 }
