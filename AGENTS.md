@@ -51,7 +51,7 @@
 - `records`、`anniversaries` 追加式、只允许作者本人改删（服务端校验 `authorUid/ownerUid == 当前 uid`），另一方只读；纪念日创建者拥有。
 - 邀请码：服务端生成 ≥8 位随机码，只存 SHA-256 哈希，不存明文；24 小时过期，一次性核销，成员上限 2。
 - 一个 uid 只能属于一个情侣空间。新增集合/字段前先问用户并同步更新方案。
-- `anniversaries.kind`（M8，`TOGETHER/BIRTHDAY/COUNTDOWN/OTHER`，旧数据默认 `OTHER`）：`TOGETHER`（在一起起始日）每空间仅 1 条（服务端 409 `TOGETHER_EXISTS`）；`repeatYearly` 由服务端按 kind 归一化（在一起/生日按年，倒计时一次性）。里程碑（满月/每 30 天/100 天/520 天/周年）与「第 N 个生日」全部由起始日客户端本地推导，**不得落库成额外记录**；日期类逻辑放 `domain/` 纯函数并补 JUnit。
+- `anniversaries.kind`（M8，`TOGETHER/BIRTHDAY/COUNTDOWN/OTHER`，旧数据默认 `OTHER`）：`TOGETHER`（在一起起始日）每空间仅 1 条（服务端 409 `TOGETHER_EXISTS`）；`repeatYearly` 由服务端按 kind 归一化（在一起/生日按年，倒计时一次性）；`birthdayFor`（v2.7，`SELF/PARTNER`，仅生日有意义，旧数据默认 `PARTNER`）标明是谁的生日：新增表单选「我 / 对 TA 的称呼（空则 TA）」，卡片头部胶囊显示「我」或对方称呼；未到当天时文案必须用将来语气（`MilestoneMath.birthdayOrdinalNote`：「这将是…」），当天才说「今天是…」。里程碑（满月/每 30 天/100 天/520 天/周年）与「第 N 个生日」全部由起始日客户端本地推导，**不得落库成额外记录**；日期类逻辑放 `domain/` 纯函数并补 JUnit。
 - M9 资料：`members` 加 `avatarFileId / backgroundFileId / partnerNickname`；只能通过 `POST /api/profile` 改自己的文档；头像/背景 fileId 必须在当前空间 `photos` 中；`partnerNickname`（我对对方的称呼，≤16 字）只返回给本人（bootstrap 的 `myPartnerNickname`），**不得返回给另一方、不得写进导出**。
 - M9 悄悄话 `whispers`：`_id`(UUID), `coupleId`, `authorUid`, `recipientUid`(服务端按空间成员推导，不信客户端), `content`(≤300 字), `photoFileId`(≤1 张), `unlockAt`(毫秒，必须 > 创建时刻), `openedAt`, `createdAt`, `updatedAt`, `deleted`, `deletedAt`。**未拆封前服务端绝不下发正文/图片**（`GET /whispers` 对收件人未拆封条目只回 `locked=true, content="", photoFileId=""`，本地 Room 也不存）；`POST /whispers/open` 校验调用者是 recipient、`now >= unlockAt`、未删后才返回正文/图片并写 `openedAt`；写后不可编辑，仅作者可软删；不做通知、不做离线草稿。
 
@@ -71,7 +71,7 @@
 
 - 照片放云存储，私有读 + 限时链接（有效期 ≤ 2 小时），库里只存 fileID；非本空间文件不得签发链接。
 - 照片加载必须用 fileId 作 Coil 缓存键（`record-photo:<fileId>` 的 `memoryCacheKey/diskCacheKey`），禁止直接拿签名 URL 当默认缓存键（每次刷新签名都变会导致重复下载）；刷新链接不清空旧 `photoUrls`，退出登录必须清 Coil 内存/磁盘缓存与 `PhotoUrlCache`。
-- 导出 JSON + 原图 + 清单 + `schemaVersion`（M9 起为 3：纪念日带 `kind`、`members` 带 `avatarFileId/backgroundFileId` 但不含 `partnerNickname`、`whispers` 只导出「自己写的 + 对方已拆的」正文/图片，对方未拆封只留 `locked=true, content="", photoFileId=""` 占位；`tools/verify_export_package.py` 已同步）；导出包不得包含 token/密钥。
+- 导出 JSON + 原图 + 清单 + `schemaVersion`（v2.7 起为 4：纪念日带 `kind` 与 `birthdayFor`、`members` 带 `avatarFileId/backgroundFileId` 但不含 `partnerNickname`、`whispers` 只导出「自己写的 + 对方已拆的」正文/图片，对方未拆封只留 `locked=true, content="", photoFileId=""` 占位；`tools/verify_export_package.py` 已同步）；导出包不得包含 token/密钥。
 - 本地提醒（M8）：WorkManager 每日约 09:00 跑 `ReminderWorker`，规则在 `domain/ReminderMath`（当天 + 提前 1 天；同一天同事件按本地 SharedPreferences 去重），不接服务端推送；Android 13+ 需 `POST_NOTIFICATIONS`，拒绝时静默跳过。
 - 不部署任何回显请求头/环境变量的调试接口。
 
