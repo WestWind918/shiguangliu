@@ -5,6 +5,12 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -53,6 +59,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -279,6 +286,7 @@ fun ProfileScreen(
                                 .data(bgUrl)
                                 .memoryCacheKey("record-photo:$bgFileId")
                                 .diskCacheKey("record-photo:$bgFileId")
+                                .crossfade(220)
                                 .build()
                         }
                         AsyncImage(
@@ -478,22 +486,11 @@ fun ProfileScreen(
                     }
                 }
                 if (unopenedIncoming > 0) {
-                    Box(
+                    BreathingBadge(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .offset(x = 4.dp, y = (-4).dp)
-                            .size(20.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.error),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_heart),
-                            contentDescription = "TA 写了悄悄话",
-                            tint = Color.White,
-                            modifier = Modifier.size(11.dp)
-                        )
-                    }
+                    )
                 }
             }
         }
@@ -545,6 +542,39 @@ fun ProfileScreen(
     }
 }
 
+/** 未拆悄悄话角标：红底白心 + 轻微呼吸缩放（只在有未拆信时组合，不常驻耗电）。 */
+@Composable
+private fun BreathingBadge(modifier: Modifier = Modifier) {
+    val transition = rememberInfiniteTransition(label = "unopenedBadge")
+    val scale by transition.animateFloat(
+        initialValue = 1f,
+        targetValue = 1.18f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "badgeScale"
+    )
+    Box(
+        modifier = modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .size(20.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.error),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            painter = painterResource(R.drawable.ic_heart),
+            contentDescription = "TA 写了悄悄话",
+            tint = Color.White,
+            modifier = Modifier.size(11.dp)
+        )
+    }
+}
+
 @Composable
 private fun WhisperScreen(
     session: SessionEntity,
@@ -567,6 +597,8 @@ private fun WhisperScreen(
 ) {
     val now = rememberNowTick()
     var pendingDelete by remember { mutableStateOf<WhisperEntity?>(null) }
+    // 点「拆开看看」时先播一次信封打开动画（1.3s），同时并发联网拆封；动画结束再展示正文
+    var openingWhisperId by remember { mutableStateOf<String?>(null) }
     val incoming = whispers.filter { it.authorUid != session.uid }
     val mine = whispers.filter { it.authorUid == session.uid }
 
@@ -642,7 +674,12 @@ private fun WhisperScreen(
                             now = now,
                             photoUrls = photoUrls,
                             opening = state.openingId == item.id,
-                            onOpen = { onOpen(item.id) },
+                            onOpen = {
+                                if (openingWhisperId == null) {
+                                    openingWhisperId = item.id
+                                    onOpen(item.id)
+                                }
+                            },
                             onPhotoExpired = onPhotoExpired
                         )
                         Spacer(Modifier.height(10.dp))
@@ -673,6 +710,11 @@ private fun WhisperScreen(
             }
         }
     }
+
+    WhisperOpenOverlay(
+        visible = openingWhisperId != null,
+        onFinished = { openingWhisperId = null }
+    )
 
     pendingDelete?.let { target ->
         AlertDialog(
@@ -731,6 +773,7 @@ private fun WhisperPhoto(
                 .data(url)
                 .memoryCacheKey("record-photo:$fileId")
                 .diskCacheKey("record-photo:$fileId")
+                .crossfade(220)
                 .build()
         }
         AsyncImage(

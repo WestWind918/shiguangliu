@@ -1,5 +1,11 @@
 package com.eventflow.couple.ui
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -34,7 +40,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -49,9 +54,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.eventflow.couple.data.db.AnniversaryEntity
 import com.eventflow.couple.data.db.AnniversaryKind
 import com.eventflow.couple.data.db.BirthdayFor
@@ -59,9 +61,7 @@ import com.eventflow.couple.data.db.SessionEntity
 import com.eventflow.couple.domain.AnniversaryMath
 import com.eventflow.couple.domain.AnniversaryPhase
 import com.eventflow.couple.domain.MilestoneMath
-import kotlinx.coroutines.delay
 import java.time.LocalDate
-import java.time.ZonedDateTime
 
 private val KIND_PRESETS = listOf(
     AnniversaryKind.TOGETHER to "在一起",
@@ -307,14 +307,32 @@ private fun TogetherHeroCard(
     onDeleteRequest: () -> Unit
 ) {
     val start = remember(together?.date) { together?.date?.let { AnniversaryMath.parseDate(it) } }
+    val status = if (start != null && today >= start) {
+        remember(start, today) { MilestoneMath.status(start, today) }
+    } else {
+        null
+    }
+    val celebrating = !status?.today.isNullOrEmpty()
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(26.dp))
             .background(Brush.linearGradient(HERO_GRADIENT))
-            .padding(horizontal = 20.dp, vertical = 16.dp)
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
+        // 里程碑当天：柔光呼吸 + 爱心从卡片下方升起（播一次即停）
+        if (celebrating) {
+            MilestoneGlow(modifier = Modifier.matchParentSize())
+            HeartCelebration(
+                active = true,
+                modifier = Modifier.matchParentSize(),
+                falling = false
+            )
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 16.dp)
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -386,12 +404,12 @@ private fun TogetherHeroCard(
                         modifier = Modifier.padding(bottom = 8.dp)
                     )
                 }
-                val status = remember(start, today) { MilestoneMath.status(start, today) }
                 val milestoneText = when {
+                    status == null -> "每一天都值得记住"
                     status.today.isNotEmpty() ->
                         "今天就是「${status.today.joinToString(" · ") { it.label }}」"
                     status.upcoming != null -> {
-                        val up = status.upcoming!!
+                        val up = status.upcoming
                         "距离「${up.label}」还有 ${MilestoneMath.daysUntil(up.target, today)} 天"
                     }
                     else -> "每一天都值得记住"
@@ -416,6 +434,28 @@ private fun TogetherHeroCard(
             }
         }
     }
+}
+
+/** 里程碑当天的柔光呼吸层（只在当天组合，不常驻）。 */
+@Composable
+private fun MilestoneGlow(modifier: Modifier = Modifier) {
+    val transition = rememberInfiniteTransition(label = "milestoneGlow")
+    val alpha by transition.animateFloat(
+        initialValue = 0.16f,
+        targetValue = 0.42f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "milestoneGlowAlpha"
+    )
+    Box(
+        modifier = modifier.background(
+            Brush.radialGradient(
+                colors = listOf(Color.White.copy(alpha = alpha), Color.Transparent)
+            )
+        )
+    )
 }
 
 @Composable
@@ -443,7 +483,14 @@ private fun BirthdayCard(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Box {
+            HeartCelebration(
+                active = status?.phase == AnniversaryPhase.TODAY,
+                modifier = Modifier.matchParentSize(),
+                falling = true,
+                count = 12
+            )
+            Column(modifier = Modifier.padding(16.dp)) {
             CardHeader(
                 title = anniversary.title,
                 badgeText = if (isForSelf) "我" else partnerLabel,
@@ -497,6 +544,7 @@ private fun BirthdayCard(
                     }
                 }
             }
+            }
         }
     }
 }
@@ -517,7 +565,14 @@ private fun CountdownCard(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Box {
+            HeartCelebration(
+                active = status?.phase == AnniversaryPhase.TODAY,
+                modifier = Modifier.matchParentSize(),
+                falling = true,
+                count = 10
+            )
+            Column(modifier = Modifier.padding(16.dp)) {
             CardHeader(
                 title = anniversary.title,
                 badgeText = if (isMine) "我" else "TA",
@@ -570,6 +625,7 @@ private fun CountdownCard(
                     }
                 }
             }
+            }
         }
     }
 }
@@ -591,7 +647,14 @@ private fun OtherCard(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Box {
+            HeartCelebration(
+                active = status?.phase == AnniversaryPhase.TODAY,
+                modifier = Modifier.matchParentSize(),
+                falling = true,
+                count = 10
+            )
+            Column(modifier = Modifier.padding(16.dp)) {
             CardHeader(
                 title = anniversary.title,
                 badgeText = if (isMine) "我" else "TA",
@@ -634,6 +697,7 @@ private fun OtherCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+            }
             }
         }
     }
@@ -866,26 +930,3 @@ private fun AnniversaryInputBar(
 
 private fun formatDate(date: LocalDate): String =
     "%04d.%02d.%02d".format(date.year, date.monthValue, date.dayOfMonth)
-
-/** 跨零点自动刷新“今天”：回到前台时重算，并定时到下个本地零点（多等 0.5s 兜底）。 */
-@Composable
-private fun rememberToday(): LocalDate {
-    val owner = LocalLifecycleOwner.current
-    val today = remember { mutableStateOf(LocalDate.now()) }
-    DisposableEffect(owner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                today.value = LocalDate.now()
-            }
-        }
-        owner.lifecycle.addObserver(observer)
-        onDispose { owner.lifecycle.removeObserver(observer) }
-    }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(AnniversaryMath.millisUntilNextMidnight(ZonedDateTime.now()) + 500L)
-            today.value = LocalDate.now()
-        }
-    }
-    return today.value
-}

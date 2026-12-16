@@ -32,6 +32,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -52,6 +53,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -60,6 +62,7 @@ import com.eventflow.couple.data.db.MemberProfileEntity
 import com.eventflow.couple.data.db.RecordEntity
 import com.eventflow.couple.data.db.RecordSyncState
 import com.eventflow.couple.data.db.SessionEntity
+import com.eventflow.couple.domain.OnThisDay
 import com.eventflow.couple.sync.parsePhotoIds
 import java.time.Instant
 import java.time.ZoneId
@@ -90,6 +93,15 @@ fun TimelineScreen(
     onPhotoExpired: (String) -> Unit
 ) {
     val profileByUid = remember(profiles) { profiles.associateBy { it.uid } }
+    val today = rememberToday()
+    // 那年今日：往年同月同日写下的记录（纯本地 Room 推导，不联网）
+    val onThisDay = remember(records, today) {
+        OnThisDay.matches(
+            items = records.filter { !it.deleted && it.syncState == RecordSyncState.SYNCED },
+            today = today,
+            dateOf = { it.date }
+        )
+    }
     val photoPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
     ) { uri ->
@@ -201,6 +213,18 @@ fun TimelineScreen(
                             modifier = Modifier.padding(bottom = 2.dp)
                         )
                     }
+                    if (onThisDay.isNotEmpty()) {
+                        item(key = "on-this-day") {
+                            OnThisDayCard(
+                                matches = onThisDay,
+                                session = session,
+                                partnerNickname = partnerNickname,
+                                profiles = profiles,
+                                photoUrls = photoUrls,
+                                onPhotoExpired = onPhotoExpired
+                            )
+                        }
+                    }
                     if (records.isEmpty()) {
                         item(key = "empty") {
                             EmptyTimeline(Modifier.fillParentMaxSize())
@@ -214,7 +238,8 @@ fun TimelineScreen(
                                 authorName = if (mine) "我" else partnerNickname.ifBlank { "TA" },
                                 avatarFileId = profileByUid[record.authorUid]?.avatarFileId.orEmpty(),
                                 photoUrls = photoUrls,
-                                onPhotoExpired = onPhotoExpired
+                                onPhotoExpired = onPhotoExpired,
+                                modifier = Modifier.animateItem()
                             )
                         }
                     }
@@ -235,6 +260,121 @@ fun TimelineScreen(
         )
     }
 
+}
+
+/**
+ * 那年今日：把往年同月同日写下的记录摘出来放在时间线最上面（最多 3 条，按年份由近到远）。
+ * 纯展示卡片，不提供编辑/删除，照片走统一 fileId 缓存键。
+ */
+@Composable
+private fun OnThisDayCard(
+    matches: List<OnThisDay.Match<RecordEntity>>,
+    session: SessionEntity,
+    partnerNickname: String,
+    profiles: List<MemberProfileEntity>,
+    photoUrls: Map<String, String>,
+    onPhotoExpired: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val profileByUid = remember(profiles) { profiles.associateBy { it.uid } }
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f)
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "那年今日",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = if (matches.size == 1) {
+                        "${matches.first().yearsAgo} 年前的今天"
+                    } else {
+                        "往年今天的回忆"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                )
+            }
+            matches.forEachIndexed { index, match ->
+                if (index > 0) {
+                    Spacer(Modifier.height(10.dp))
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                    )
+                }
+                val record = match.item
+                val mine = record.authorUid == session.uid
+                val photoIds = remember(record.photoFileIdsJson) { parsePhotoIds(record.photoFileIdsJson) }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    MemberAvatar(
+                        fileId = profileByUid[record.authorUid]?.avatarFileId.orEmpty(),
+                        photoUrls = photoUrls,
+                        isMine = mine,
+                        size = 26.dp,
+                        onPhotoExpired = onPhotoExpired
+                    )
+                    Spacer(Modifier.size(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "${match.year} 年 ${record.date.drop(5).replace("-", ".")} · " +
+                                (if (mine) "我" else partnerNickname.ifBlank { "TA" }),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                        )
+                        if (record.content.isNotEmpty()) {
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = record.content,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    val firstPhoto = photoIds.firstOrNull()
+                    val photoUrl = firstPhoto?.let { photoUrls[it] }
+                    if (firstPhoto != null && photoUrl != null) {
+                        Spacer(Modifier.size(8.dp))
+                        val request = remember(photoUrl, firstPhoto) {
+                            ImageRequest.Builder(context)
+                                .data(photoUrl)
+                                .memoryCacheKey("record-photo:$firstPhoto")
+                                .diskCacheKey("record-photo:$firstPhoto")
+                                .crossfade(220)
+                                .build()
+                        }
+                        AsyncImage(
+                            model = request,
+                            contentDescription = "那年今日的照片",
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(10.dp)),
+                            contentScale = ContentScale.Crop,
+                            onError = { onPhotoExpired(firstPhoto) }
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -273,12 +413,13 @@ private fun RecordCard(
     authorName: String,
     avatarFileId: String,
     photoUrls: Map<String, String>,
-    onPhotoExpired: (String) -> Unit
+    onPhotoExpired: (String) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val photoIds = remember(record.photoFileIdsJson) { parsePhotoIds(record.photoFileIdsJson) }
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
@@ -353,6 +494,7 @@ private fun RecordCard(
                                         .data(url)
                                         .memoryCacheKey("record-photo:$fileId")
                                         .diskCacheKey("record-photo:$fileId")
+                                        .crossfade(220)
                                         .build()
                                 }
                                 AsyncImage(
