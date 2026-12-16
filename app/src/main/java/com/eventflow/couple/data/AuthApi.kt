@@ -88,25 +88,34 @@ class AuthApi(private val deviceIdProvider: () -> String) {
         }
 
     suspend fun refresh(refreshToken: String): AuthTokens = withContext(Dispatchers.IO) {
-        // client_id 必须是环境 ID（不是 publishable key）；同时放在 query 与 body 兼容网关校验
+        // client_id 必须是环境 ID（不是 publishable key）；同时放在 query 与 body 兼容网关校验。
+        // 关键：不能用网关的 post() 带 Authorization: Bearer <publishable_key> 头，
+        // 否则网关按「客户端凭证刷新」解析，报 401 token hash not match（实测）。
         val json = post(
             "/auth/v1/token?client_id=${ApiConfig.ENV_ID}",
             JSONObject()
                 .put("grant_type", "refresh_token")
                 .put("refresh_token", refreshToken)
-                .put("client_id", ApiConfig.ENV_ID)
+                .put("client_id", ApiConfig.ENV_ID),
+            includePublishableKey = false
         )
         parseTokens(json, "")
     }
 
-    private fun post(path: String, body: JSONObject): JSONObject {
-        val request = Request.Builder()
+    private fun post(
+        path: String,
+        body: JSONObject,
+        includePublishableKey: Boolean = true
+    ): JSONObject {
+        val builder = Request.Builder()
             .url(ApiConfig.AUTH_BASE + path)
-            .header("Authorization", "Bearer " + ApiConfig.PUBLISHABLE_KEY)
             .header("X-SDK-Version", "eventflow-android/0.2.0")
             .header("x-device-id", deviceIdProvider())
             .post(body.toString().toRequestBody(jsonType))
-            .build()
+        if (includePublishableKey) {
+            builder.header("Authorization", "Bearer " + ApiConfig.PUBLISHABLE_KEY)
+        }
+        val request = builder.build()
 
         client.newCall(request).execute().use { response ->
             val raw = response.body?.string().orEmpty()

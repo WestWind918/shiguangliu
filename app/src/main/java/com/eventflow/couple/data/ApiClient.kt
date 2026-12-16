@@ -40,7 +40,7 @@ class ApiClient(private val auth: AuthManager) {
                 ?: throw ApiException(401, "UNAUTHENTICATED", "请先登录")
             val (status, json) = execute(method, path, body, token)
             if (status == 401) {
-                val freshToken = auth.forceRefresh()
+                val freshToken = auth.forceRefresh(token)
                     ?: throw ApiException(401, "UNAUTHENTICATED", "登录已过期，请重新登录")
                 val (retryStatus, retryJson) = execute(method, path, body, freshToken)
                 if (retryStatus == 401) {

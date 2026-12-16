@@ -51,7 +51,7 @@ class AuthManager(
         )
     }
 
-    /** 返回可用的 access_token；快过期时自动刷新。失败且无法恢复时清掉本地会话。 */
+    /** 返回可用的 access_token；快过期时自动刷新。只有认证服务明确拒绝 refresh_token 才清本地会话。 */
     suspend fun validAccessToken(): String? {
         val session = store.load() ?: return null
         if (session.expiresAt - System.currentTimeMillis() > REFRESH_MARGIN_MS) {
@@ -64,9 +64,14 @@ class AuthManager(
             }
             try {
                 refreshLocked(latest)
-            } catch (_: ApiException) {
-                clearLocal()
-                null
+            } catch (e: ApiException) {
+                if (e.isAuthRejected()) {
+                    clearLocal()
+                    null
+                } else {
+                    // 服务端临时故障不清会话；先拿旧 token 试，后续 401 会再走强制刷新
+                    latest.accessToken
+                }
             } catch (_: java.io.IOException) {
                 // 断网时先拿旧 token 顶着，后续请求失败会提示网络问题
                 latest.accessToken
@@ -74,16 +79,33 @@ class AuthManager(
         }
     }
 
-    /** 强制刷新一次（业务接口返回 401 时调用）。失败返回 null 并清本地会话。 */
-    suspend fun forceRefresh(): String? = refreshMutex.withLock {
+    /**
+     * 强制刷新一次（业务接口返回 401 时调用）。
+     * 认证服务明确拒绝才返回 null 并清本地会话；网络异常/5xx 直接抛出，会话保留。
+     */
+    suspend fun forceRefresh(staleAccessToken: String? = null): String? = refreshMutex.withLock {
         val latest = store.load() ?: return@withLock null
+        // 并发 401 去重：别的请求已经刷新过，直接用新 token 重试
+        if (!staleAccessToken.isNullOrEmpty() &&
+            latest.accessToken != staleAccessToken &&
+            latest.expiresAt - System.currentTimeMillis() > REFRESH_MARGIN_MS
+        ) {
+            return@withLock latest.accessToken
+        }
         try {
             refreshLocked(latest)
-        } catch (_: Exception) {
-            clearLocal()
-            null
+        } catch (e: ApiException) {
+            if (e.isAuthRejected()) {
+                clearLocal()
+                null
+            } else {
+                throw e
+            }
         }
     }
+
+    private fun ApiException.isAuthRejected(): Boolean =
+        httpStatus == 401 || httpStatus == 400
 
     private suspend fun refreshLocked(session: StoredSession): String {
         val tokens = api.refresh(session.refreshToken)
