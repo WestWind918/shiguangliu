@@ -29,7 +29,7 @@
 ## 架构分层
 
 - 固定链路：`UI → ViewModel → Repository → Room`。Room 是本地唯一事实来源；UI 只观察 Room，不直接调 HTTP 或 DAO。
-- 首页（M8）为底部双 Tab「时间线 / 纪念日」+ `HorizontalPager` 并列滑动，不得再改回二级页/返回按钮；纪念日页顶部主卡与桌面小组件都只读 Room 派生数据。
+- 首页（M8/M9）为底部三 Tab「时间线 / 纪念日 / 我的」+ `HorizontalPager` 并列滑动，不得再改回二级页/返回按钮；纪念日页顶部主卡与桌面小组件都只读 Room 派生数据；时间线作者标识用 `MemberAvatar`（fileId 作 Coil 缓存键）+ 称呼（本人「我」，对方显示 `session.partnerNickname`，空则「TA」），未设置头像用暖色爱心兜底。
 - HomeScreen 的 Scaffold 必须 `contentWindowInsets = WindowInsets(0)`（页头自己做 `statusBarsPadding`，否则顶部双倍状态栏空白）；纪念日新增表单默认收起（`AnniversaryUiState.formOpen=false`），由「＋ 新增纪念日」按钮展开；时间线情绪标签固定 `甜甜/想念/委屈` 三个。
 - 桌面小组件只读 `widget/WidgetSnapshotStore` 的 SharedPreferences 快照（ViewModel 在数据变化时写入），不联网、不直接打开 Room。
 - 同步层独立（WorkManager + 手动下拉刷新），是唯一允许发业务 HTTP 请求的模块；Repository 不做「有时本地、有时远端」的分支。
@@ -42,15 +42,17 @@
 - 修改/删除记录、拉取对方更新需要联网（手动下拉刷新）。
 - 需要改变此口径时，先停下询问用户；`syncState` 字段保留 `LOCAL_ONLY / PENDING / SYNCED / FAILED`。
 
-## 数据模型（仅这 5 个集合）
+## 数据模型（仅这 6 个集合）
 
-`couples` / `members` / `invites` / `records` / `anniversaries`。
+`couples` / `members` / `invites` / `records` / `anniversaries` / `whispers`。
 
 - 时间存 UTC 毫秒；`_id` 为客户端 UUID（records/anniversaries）或服务端生成；软删除 `deleted: true` + `deletedAt`。
 - `records`、`anniversaries` 追加式、只允许作者本人改删（服务端校验 `authorUid/ownerUid == 当前 uid`），另一方只读；纪念日创建者拥有。
 - 邀请码：服务端生成 ≥8 位随机码，只存 SHA-256 哈希，不存明文；24 小时过期，一次性核销，成员上限 2。
 - 一个 uid 只能属于一个情侣空间。新增集合/字段前先问用户并同步更新方案。
 - `anniversaries.kind`（M8，`TOGETHER/BIRTHDAY/COUNTDOWN/OTHER`，旧数据默认 `OTHER`）：`TOGETHER`（在一起起始日）每空间仅 1 条（服务端 409 `TOGETHER_EXISTS`）；`repeatYearly` 由服务端按 kind 归一化（在一起/生日按年，倒计时一次性）。里程碑（满月/每 30 天/100 天/520 天/周年）与「第 N 个生日」全部由起始日客户端本地推导，**不得落库成额外记录**；日期类逻辑放 `domain/` 纯函数并补 JUnit。
+- M9 资料：`members` 加 `avatarFileId / backgroundFileId / partnerNickname`；只能通过 `POST /api/profile` 改自己的文档；头像/背景 fileId 必须在当前空间 `photos` 中；`partnerNickname`（我对对方的称呼，≤16 字）只返回给本人（bootstrap 的 `myPartnerNickname`），**不得返回给另一方、不得写进导出**。
+- M9 悄悄话 `whispers`：`_id`(UUID), `coupleId`, `authorUid`, `recipientUid`(服务端按空间成员推导，不信客户端), `content`(≤300 字), `photoFileId`(≤1 张), `unlockAt`(毫秒，必须 > 创建时刻), `openedAt`, `createdAt`, `updatedAt`, `deleted`, `deletedAt`。**未拆封前服务端绝不下发正文/图片**（`GET /whispers` 对收件人未拆封条目只回 `locked=true, content="", photoFileId=""`，本地 Room 也不存）；`POST /whispers/open` 校验调用者是 recipient、`now >= unlockAt`、未删后才返回正文/图片并写 `openedAt`；写后不可编辑，仅作者可软删；不做通知、不做离线草稿。
 
 ## 鉴权与登录
 
@@ -61,19 +63,19 @@
 
 ## 接口范围（首版）
 
-`POST /api/session/bootstrap`、`POST /api/couple/create`、`POST /api/invite/create`、`POST /api/invite/redeem`、`GET /api/timeline`、`POST /api/records`、`POST /api/records/delete`、`GET/POST /api/anniversaries`、`POST /api/anniversaries/delete`、`POST /api/photos/download-urls`、`POST /api/photos/upload`、`GET /api/export`。
+`POST /api/session/bootstrap`、`POST /api/couple/create`、`POST /api/invite/create`、`POST /api/invite/redeem`、`GET /api/timeline`、`POST /api/records`、`POST /api/records/delete`、`GET/POST /api/anniversaries`、`POST /api/anniversaries/delete`、`POST /api/photos/download-urls`、`POST /api/photos/upload`、`POST /api/profile`、`GET/POST /api/whispers`、`POST /api/whispers/open`、`POST /api/whispers/delete`、`GET /api/export`。
 超出范围的新接口先和用户确认。
 
 ## 安全
 
 - 照片放云存储，私有读 + 限时链接（有效期 ≤ 2 小时），库里只存 fileID；非本空间文件不得签发链接。
 - 照片加载必须用 fileId 作 Coil 缓存键（`record-photo:<fileId>` 的 `memoryCacheKey/diskCacheKey`），禁止直接拿签名 URL 当默认缓存键（每次刷新签名都变会导致重复下载）；刷新链接不清空旧 `photoUrls`，退出登录必须清 Coil 内存/磁盘缓存与 `PhotoUrlCache`。
-- 导出 JSON + 原图 + 清单 + `schemaVersion`（M8 起为 2，纪念日带 `kind`，`tools/verify_export_package.py` 已同步）；导出包不得包含 token/密钥。
+- 导出 JSON + 原图 + 清单 + `schemaVersion`（M9 起为 3：纪念日带 `kind`、`members` 带 `avatarFileId/backgroundFileId` 但不含 `partnerNickname`、`whispers` 只导出「自己写的 + 对方已拆的」正文/图片，对方未拆封只留 `locked=true, content="", photoFileId=""` 占位；`tools/verify_export_package.py` 已同步）；导出包不得包含 token/密钥。
 - 本地提醒（M8）：WorkManager 每日约 09:00 跑 `ReminderWorker`，规则在 `domain/ReminderMath`（当天 + 提前 1 天；同一天同事件按本地 SharedPreferences 去重），不接服务端推送；Android 13+ 需 `POST_NOTIFICATIONS`，拒绝时静默跳过。
 - 不部署任何回显请求头/环境变量的调试接口。
 
 ## 开发流程
 
-- 里程碑 M0–M8 按 `开发方案.md` 第 9 节推进；M1（CloudBase 闸门）未通过不写业务界面。
+- 里程碑 M0–M9 按 `开发方案.md` 第 9 节推进；M1（CloudBase 闸门）未通过不写业务界面。
 - 每阶段完成后按验收标准实测（真机双账号 + curl），不通过不进下一阶段。
 - 遇到环境限制（如邮箱验证码 REST 细节）按方案第 10 节兜底，并告知用户。
