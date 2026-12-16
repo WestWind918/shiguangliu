@@ -80,6 +80,15 @@
 - 体验与动画（v3.0）：动画一律纯 Compose 客户端实现、不动接口与数据。彩蛋/拆信/角标类动画必须「一次性或仅在有状态时组合」：`HeartCelebration` 播一次约 2.4s 即停；`BreathingBadge` 仅 `unopenedIncoming > 0` 时组合；`MilestoneGlow` 仅里程碑当天组合；不要做常驻循环粒子。照片 Coil 请求统一加 `.crossfade(220)` 但必须保留 `memoryCacheKey/diskCacheKey = record-photo:<fileId>`。时间线列表项用 `Modifier.animateItem()`。底部 Tab 选中图标使用 spring bouncy 缩放（`HomeTabItem`）。
 - 那年今日（v3.0）：`domain/OnThisDay` 纯函数从已同步未删除记录中挑往年同月同日（仅 MM-dd、按年份由近到远、默认最多 3 条），只读展示在时间线列表顶部，不落库、不可编辑；跨零点日期刷新共用 `Common.kt` 的 `rememberToday()`。
 
+## 发布与合规（v4.0）
+
+- 正式分发用 `./gradlew assembleRelease`。release 签名读取 `local.properties`（gitignored）里的 `ef.storeFile / ef.storePassword / ef.keyAlias / ef.keyPassword`；keystore 位于仓库外 `D:/APP/agentdada/eventflow-release/`，**绝不入库、不外发**（备份说明见该目录 README.txt）。发布新版本必须递增 `versionCode` 且沿用同一 keystore，否则老用户无法覆盖升级。
+- 首次启动必须先经 `AgreementScreen` 同意用户协议与隐私政策（`UiPrefs.LEGAL_VERSION` 控版）；协议正文或 `LEGAL_VERSION` 有变动时同步更新 `LegalScreens.kt` 与本节/开发方案；「我的」页保留「用户协议与隐私政策」查看入口。
+- 通知权限（Android 13+ `POST_NOTIFICATIONS`）必须先弹 `HomeScreen` 的用途说明弹窗，用户点「去开启」后再调系统权限请求；拒绝不得阻断任何其他功能；「我的」页通知提醒行可跳系统设置。
+- 前台自动刷新只在 `RESUMED` 期间运行：`HomeScreen` 用 `repeatOnLifecycle` 进入/回前台立即刷新，前台每 60s 轮询 `onRefresh + onRefreshWhispers`，退后台必须停止；禁止后台常驻轮询。
+- 深色模式：界面颜色只走 `MaterialTheme.colorScheme`（新界面不要硬编码浅底色/深色字）；`ShiGuangTheme` 已按 `isSystemInDarkTheme()` 切换 `WarmColors / WarmDarkColors`，`MainActivity` 同步系统栏图标明暗；新增界面必须同时适配浅色与深色。
+- 时间线记录仅作者本人可编辑/删除（服务端已有校验）；客户端只对「本人 + SYNCED」记录显示编辑/删除入口。编辑沿用 `POST /records` 幂等 upsert 且保持原照片列表；删除走 `POST /records/delete` 后本地移除。
+
 ## 开发流程
 
 - 里程碑 M0–M9 按 `开发方案.md` 第 9 节推进；M1（CloudBase 闸门）未通过不写业务界面。
