@@ -5,16 +5,18 @@
   python tools/verify_export_package.py <export.zip> [--restore-dir DIR]
 
 校验内容：
-  1. manifest.json / data.json 的 schemaVersion 一致且为 2，app/packageName 正确；
+  1. manifest.json / data.json 的 schemaVersion 一致且为 3，app/packageName 正确；
   2. manifest.files 覆盖且仅覆盖压缩包内除 manifest.json 外的全部文件，字节数与 SHA-256 全部一致；
   3. counts 与 data.json 实际数组长度、软删除数量一致；
   4. id 唯一、成员引用（authorUid/ownerUid/exportedByUid）都在 members 中，
      记录的 photoFileIds 均能在 photos 中找到；每张照片在包内有对应原图且大小/哈希一致；
-  5. 不含疑似凭据字段（Bearer / access_token / refresh_token 等）。
+  5. 不含疑似凭据字段（Bearer / access_token / refresh_token 等）；
+  6. M9 悄悄话：id 唯一、双方为成员、unlockAt 晚于写入时间；locked=true 的条目必须
+     不带正文与图片（导出时未拆封的只留占位）；未 locked 的图片必须能在 photos 找到。
 
 --restore-dir DIR 会在另一台设备（电脑）上完整还原：
   写出 data.json、manifest.json、photos/ 原图，并生成 restored.sqlite
-  （表：couple, members, records, anniversaries, photos）。
+  （表：couple, members, records, anniversaries, photos, whispers）。
 """
 import argparse
 import hashlib
@@ -25,8 +27,9 @@ import sqlite3
 import sys
 import zipfile
 
-EXPECTED_SCHEMA = 2
+EXPECTED_SCHEMA = 3
 ANNIVERSARY_KINDS = {"TOGETHER", "BIRTHDAY", "COUNTDOWN", "OTHER"}
+PHOTO_KINDS_HINT = ("image/jpeg", "image/png", "image/webp")
 EXPECTED_APP = "时光流"
 EXPECTED_PACKAGE = "com.eventflow.couple"
 FORBIDDEN_STRINGS = ("Bearer ", "access_token", "refresh_token", "CLOUDBASE_APIKEY", "client_secret")
@@ -102,6 +105,7 @@ def verify(zf: zipfile.ZipFile):
     records = data.get("records") or []
     anniversaries = data.get("anniversaries") or []
     photos = data.get("photos") or []
+    whispers = data.get("whispers") or []
 
     def expect_count(key, actual):
         if counts.get(key) != actual:
@@ -115,6 +119,8 @@ def verify(zf: zipfile.ZipFile):
     expect_count("anniversariesActive", sum(1 for a in anniversaries if not a.get("deleted")))
     expect_count("anniversariesDeleted", sum(1 for a in anniversaries if a.get("deleted")))
     expect_count("photos", len(photos))
+    expect_count("whispers", len(whispers))
+    expect_count("whispersLocked", sum(1 for w in whispers if w.get("locked")))
 
     photo_by_file = {}
     photo_by_id = {}
@@ -163,6 +169,35 @@ def verify(zf: zipfile.ZipFile):
         if r.get("deleted") and r.get("deletedAt") is None:
             fail(f"已删除记录 {rid} 缺少 deletedAt")
 
+    # 成员资料（M9）：头像/背景 fileId 必须在照片集合中
+    for m in members:
+        for field in ("avatarFileId", "backgroundFileId"):
+            fid = m.get(field) or ""
+            if fid and fid not in photo_by_file:
+                fail(f"成员 {m.get('uid')} 的 {field} 不在照片集合中")
+
+    whisper_ids = set()
+    for w in whispers:
+        wid = w.get("id")
+        if not wid or wid in whisper_ids:
+            fail(f"悄悄话 id 缺失或重复：{wid}")
+        whisper_ids.add(wid)
+        if w.get("authorUid") not in member_uids or w.get("recipientUid") not in member_uids:
+            fail(f"悄悄话 {wid} 的 authorUid/recipientUid 不在成员中")
+        if w.get("authorUid") == w.get("recipientUid"):
+            fail(f"悄悄话 {wid} authorUid 与 recipientUid 相同")
+        if not isinstance(w.get("unlockAt"), int) or w["unlockAt"] <= 0:
+            fail(f"悄悄话 {wid} unlockAt 不合法")
+        if w["unlockAt"] <= (w.get("createdAt") or 0):
+            fail(f"悄悄话 {wid} unlockAt 应晚于 createdAt")
+        if w.get("locked"):
+            if w.get("content") != "" or w.get("photoFileId") != "":
+                fail(f"悄悄话 {wid} locked=true 却带出了正文或图片")
+        else:
+            fid = w.get("photoFileId") or ""
+            if fid and fid not in photo_by_file:
+                fail(f"悄悄话 {wid} 引用了不存在的照片 {fid}")
+
     anniv_ids = set()
     for a in anniversaries:
         aid = a.get("id")
@@ -204,7 +239,10 @@ def restore(zf: zipfile.ZipFile, data, manifest, dest):
     cur.executescript(
         """
         CREATE TABLE couple (id TEXT PRIMARY KEY, owner_uid TEXT, created_at INTEGER);
-        CREATE TABLE members (uid TEXT PRIMARY KEY, joined_at INTEGER);
+        CREATE TABLE members (
+            uid TEXT PRIMARY KEY, joined_at INTEGER,
+            avatar_file_id TEXT, background_file_id TEXT
+        );
         CREATE TABLE records (
             id TEXT PRIMARY KEY, author_uid TEXT, content TEXT, mood TEXT, date TEXT,
             photo_file_ids TEXT, created_at INTEGER, updated_at INTEGER,
@@ -219,12 +257,21 @@ def restore(zf: zipfile.ZipFile, data, manifest, dest):
             id TEXT PRIMARY KEY, file_id TEXT, content_type TEXT, size INTEGER,
             owner_uid TEXT, created_at INTEGER, package_path TEXT
         );
+        CREATE TABLE whispers (
+            id TEXT PRIMARY KEY, author_uid TEXT, recipient_uid TEXT,
+            content TEXT, photo_file_id TEXT, unlock_at INTEGER, opened_at INTEGER,
+            created_at INTEGER, updated_at INTEGER, deleted INTEGER, deleted_at INTEGER,
+            locked INTEGER
+        );
         """
     )
     c = data["couple"]
     cur.execute("INSERT INTO couple VALUES (?,?,?)", (c["id"], c.get("ownerUid"), c.get("createdAt")))
     for m in data["members"]:
-        cur.execute("INSERT INTO members VALUES (?,?)", (m["uid"], m.get("joinedAt")))
+        cur.execute(
+            "INSERT INTO members VALUES (?,?,?,?)",
+            (m["uid"], m.get("joinedAt"), m.get("avatarFileId", ""), m.get("backgroundFileId", "")),
+        )
     for r in data["records"]:
         cur.execute(
             "INSERT INTO records VALUES (?,?,?,?,?,?,?,?,?,?)",
@@ -242,6 +289,17 @@ def restore(zf: zipfile.ZipFile, data, manifest, dest):
                 1 if a.get("repeatYearly") else 0, a.get("kind", "OTHER"),
                 a.get("createdAt"), a.get("updatedAt"),
                 1 if a.get("deleted") else 0, a.get("deletedAt"),
+            ),
+        )
+    for w in data.get("whispers", []):
+        cur.execute(
+            "INSERT INTO whispers VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                w["id"], w["authorUid"], w["recipientUid"], w.get("content", ""),
+                w.get("photoFileId", ""), w.get("unlockAt"), w.get("openedAt"),
+                w.get("createdAt"), w.get("updatedAt"),
+                1 if w.get("deleted") else 0, w.get("deletedAt"),
+                1 if w.get("locked") else 0,
             ),
         )
     for p in data["photos"]:
@@ -270,13 +328,14 @@ def main():
         print(f"     schemaVersion={manifest['schemaVersion']} exportedAt={exported_at}")
         print(f"     成员 {counts['members']} · 记录 {counts['records']}（有效 {counts['recordsActive']} / 软删 {counts['recordsDeleted']}）")
         print(f"     纪念日 {counts['anniversaries']}（有效 {counts['anniversariesActive']} / 软删 {counts['anniversariesDeleted']}）· 照片 {counts['photos']}")
+        print(f"     悄悄话 {counts['whispers']}（未拆封占位 {counts['whispersLocked']}）")
         if args.restore_dir:
             db_path = restore(zf, data, manifest, args.restore_dir)
             con = sqlite3.connect(db_path)
             cur = con.cursor()
             tables = {
                 t: cur.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
-                for t in ("couple", "members", "records", "anniversaries", "photos")
+                for t in ("couple", "members", "records", "anniversaries", "photos", "whispers")
             }
             missing = []
             for row in cur.execute("SELECT package_path FROM photos"):

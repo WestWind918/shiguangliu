@@ -24,13 +24,16 @@ const PHOTO_BODY_BYTES = 3 * 1024 * 1024;
 const PHOTO_MAX_BYTES = 2 * 1024 * 1024;
 // CloudBase COS_URL 签名实际固定 120 秒（maxAge 更大也会被平台钳制为 120s）
 const PHOTO_URL_MAX_AGE = 120;
-const EXPORT_SCHEMA_VERSION = 2;
+const EXPORT_SCHEMA_VERSION = 3;
 // 纪念日类型（M8）：在一起起始日 / 生日 / 约定倒计时 / 其他
 const ANNIVERSARY_KINDS = ['TOGETHER', 'BIRTHDAY', 'COUNTDOWN', 'OTHER'];
 const EXPORT_PAGE_SIZE = 100;
 const EXPORT_MAX_ITEMS = 5000;
 const INVITE_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_MEMBERS = 2;
+// M9：悄悄话（密封信）正文上限与资料字段上限
+const WHISPER_MAX_LEN = 300;
+const PARTNER_NICKNAME_MAX = 16;
 
 const app = tcb.init({
   env: ENV_ID,
@@ -358,7 +361,11 @@ async function handleBootstrap(user) {
     members: (membersRes.data || []).map((m) => ({
       uid: m.uid,
       joinedAt: m.joinedAt,
+      avatarFileId: m.avatarFileId || '',
+      backgroundFileId: m.backgroundFileId || '',
     })),
+    // 只返回「我自己」给对方设置的称呼，不泄露对方怎么称呼我
+    myPartnerNickname: membership.partnerNickname || '',
   };
 }
 
@@ -873,6 +880,215 @@ async function handlePhotoDownloadUrls(user, body) {
   };
 }
 
+// ---------------------------------------------------------------------------
+// 资料（M9）：头像 / 名片背景 / 对 TA 的称呼（只改自己，称呼只返回给自己）
+// ---------------------------------------------------------------------------
+
+async function handleProfileUpdate(user, body) {
+  const membership = await requireMembership(user.uid);
+  const patch = {};
+  if (Object.prototype.hasOwnProperty.call(body, 'partnerNickname')) {
+    patch.partnerNickname = optionalText(
+      body.partnerNickname,
+      'partnerNickname',
+      PARTNER_NICKNAME_MAX
+    );
+  }
+  for (const field of ['avatarFileId', 'backgroundFileId']) {
+    if (!Object.prototype.hasOwnProperty.call(body, field)) continue;
+    const raw = body[field];
+    if (raw === null || raw === undefined || raw === '') {
+      patch[field] = '';
+    } else if (typeof raw === 'string' && raw.trim().length > 0 && raw.trim().length <= 512) {
+      const fileId = raw.trim();
+      await assertPhotosInCouple(membership.coupleId, [fileId]);
+      patch[field] = fileId;
+    } else {
+      throw new ApiError(400, 'INVALID_FIELD', `${field} 格式错误`);
+    }
+  }
+  if (Object.keys(patch).length === 0) {
+    throw new ApiError(400, 'INVALID_FIELD', '没有要更新的资料');
+  }
+  patch.updatedAt = Date.now();
+  await db.collection('members').doc(membership._id).update(patch);
+  return {
+    avatarFileId: patch.avatarFileId !== undefined ? patch.avatarFileId : (membership.avatarFileId || ''),
+    backgroundFileId: patch.backgroundFileId !== undefined ? patch.backgroundFileId : (membership.backgroundFileId || ''),
+    partnerNickname: patch.partnerNickname !== undefined ? patch.partnerNickname : (membership.partnerNickname || ''),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 悄悄话（M9）：写的人定时锁，收件人必须到点后主动「拆」，未拆前服务端不下发正文/图片
+// ---------------------------------------------------------------------------
+
+function whisperFull(doc) {
+  return {
+    _id: doc._id,
+    coupleId: doc.coupleId,
+    authorUid: doc.authorUid,
+    recipientUid: doc.recipientUid,
+    content: doc.content || '',
+    photoFileId: doc.photoFileId || '',
+    unlockAt: Number(doc.unlockAt) || 0,
+    openedAt: doc.openedAt === undefined ? null : doc.openedAt,
+    createdAt: doc.createdAt || 0,
+    updatedAt: doc.updatedAt || 0,
+    deleted: Boolean(doc.deleted),
+    deletedAt: doc.deletedAt === undefined ? null : doc.deletedAt,
+  };
+}
+
+async function handleWhispersGet(user) {
+  const membership = await requireMembership(user.uid);
+  const res = await db
+    .collection('whispers')
+    .where({ coupleId: membership.coupleId, deleted: false })
+    .orderBy('createdAt', 'desc')
+    .limit(100)
+    .get();
+  const now = Date.now();
+  const whispers = (res.data || []).map((w) => {
+    const mine = w.authorUid === user.uid;
+    const openedAt = w.openedAt === undefined ? null : w.openedAt;
+    // 作者自己始终可见；收件人只有拆封之后才拿到正文/图片
+    const locked = !mine && openedAt === null;
+    if (locked) {
+      return {
+        _id: w._id,
+        authorUid: w.authorUid,
+        recipientUid: w.recipientUid,
+        unlockAt: Number(w.unlockAt) || 0,
+        openedAt: null,
+        createdAt: w.createdAt || 0,
+        updatedAt: w.updatedAt || 0,
+        locked: true,
+        canOpen: now >= Number(w.unlockAt || 0),
+        content: '',
+        photoFileId: '',
+      };
+    }
+    return Object.assign(whisperFull(w), { locked: false });
+  });
+  return { coupleId: membership.coupleId, whispers, serverTime: now };
+}
+
+async function handleWhisperCreate(user, body) {
+  const membership = await requireMembership(user.uid);
+  const id = requireUuid(body.id, 'id');
+  const content = optionalText(body.content, 'content', WHISPER_MAX_LEN);
+  let photoFileId = '';
+  if (body.photoFileId !== undefined && body.photoFileId !== null && body.photoFileId !== '') {
+    if (typeof body.photoFileId !== 'string' || body.photoFileId.trim().length > 512) {
+      throw new ApiError(400, 'INVALID_FIELD', 'photoFileId 格式错误');
+    }
+    photoFileId = body.photoFileId.trim();
+  }
+  if (!content && !photoFileId) {
+    throw new ApiError(400, 'EMPTY_WHISPER', '悄悄话的内容不能为空');
+  }
+  await assertPhotosInCouple(membership.coupleId, photoFileId ? [photoFileId] : []);
+  const unlockAtRaw = Number(body.unlockAt);
+  if (!Number.isFinite(unlockAtRaw) || unlockAtRaw <= 0) {
+    throw new ApiError(400, 'INVALID_FIELD', 'unlockAt 必须是毫秒时间戳');
+  }
+  const unlockAt = Math.floor(unlockAtRaw);
+  const now = Date.now();
+
+  const existing = await getDocById('whispers', id);
+  if (existing) {
+    if (existing.coupleId !== membership.coupleId) {
+      throw new ApiError(404, 'NOT_FOUND', '悄悄话不存在');
+    }
+    if (existing.authorUid !== user.uid) {
+      throw new ApiError(403, 'FORBIDDEN', '只能处理自己的悄悄话');
+    }
+    if (existing.deleted) {
+      throw new ApiError(409, 'WHISPER_DELETED', '悄悄话已删除');
+    }
+    return { whisper: whisperFull(Object.assign({ _id: id }, existing)) };
+  }
+  if (unlockAt <= now) {
+    throw new ApiError(400, 'UNLOCK_IN_PAST', '解锁时间必须晚于现在');
+  }
+  const membersRes = await db
+    .collection('members')
+    .where({ coupleId: membership.coupleId })
+    .limit(10)
+    .get();
+  const partner = (membersRes.data || []).find((m) => m.uid !== user.uid);
+  if (!partner) {
+    throw new ApiError(409, 'NOT_PAIRED', '等对方加入后才能写悄悄话');
+  }
+  const doc = {
+    coupleId: membership.coupleId,
+    authorUid: user.uid,
+    recipientUid: partner.uid,
+    content,
+    photoFileId,
+    unlockAt,
+    openedAt: null,
+    createdAt: now,
+    updatedAt: now,
+    deleted: false,
+    deletedAt: null,
+  };
+  await db.collection('whispers').doc(id).set(doc);
+  return { whisper: whisperFull(Object.assign({ _id: id }, doc)) };
+}
+
+async function handleWhisperOpen(user, body) {
+  const membership = await requireMembership(user.uid);
+  const id = requireUuid(body.id, 'id');
+  const existing = await getDocById('whispers', id);
+  if (!existing || existing.coupleId !== membership.coupleId || existing.deleted) {
+    throw new ApiError(404, 'NOT_FOUND', '悄悄话不存在');
+  }
+  if (existing.authorUid === user.uid) {
+    throw new ApiError(403, 'CANNOT_OPEN_OWN', '这是你自己写的悄悄话');
+  }
+  if (existing.recipientUid !== user.uid) {
+    throw new ApiError(403, 'FORBIDDEN', '不能查看别人的悄悄话');
+  }
+  const now = Date.now();
+  const previousOpenedAt = existing.openedAt === undefined ? null : existing.openedAt;
+  if (previousOpenedAt === null && now < Number(existing.unlockAt || 0)) {
+    throw new ApiError(409, 'WHISPER_LOCKED', '还没到可以拆开的时间');
+  }
+  let openedAt = previousOpenedAt;
+  let updatedAt = existing.updatedAt || 0;
+  if (openedAt === null) {
+    openedAt = now;
+    updatedAt = now;
+    await db.collection('whispers').doc(id).update({ openedAt: now, updatedAt: now });
+  }
+  return {
+    whisper: whisperFull(Object.assign({}, existing, { _id: id, openedAt, updatedAt })),
+  };
+}
+
+async function handleWhisperDelete(user, body) {
+  const membership = await requireMembership(user.uid);
+  const id = requireUuid(body.id, 'id');
+  const existing = await getDocById('whispers', id);
+  if (!existing || existing.coupleId !== membership.coupleId) {
+    throw new ApiError(404, 'NOT_FOUND', '悄悄话不存在');
+  }
+  if (existing.authorUid !== user.uid) {
+    throw new ApiError(403, 'FORBIDDEN', '只能删除自己写的悄悄话');
+  }
+  if (existing.deleted) {
+    return { id, deleted: true, alreadyDeleted: true };
+  }
+  const now = Date.now();
+  await db
+    .collection('whispers')
+    .doc(id)
+    .update({ deleted: true, deletedAt: now, updatedAt: now });
+  return { id, deleted: true, deletedAt: now };
+}
+
 /** 分页取全量文档（单次查询上限 100，避免导出被截断）。 */
 async function fetchAllDocs(collection, condition, orderField, orderDir) {
   const all = [];
@@ -897,11 +1113,12 @@ async function handleExport(user) {
   const membership = await requireMembership(user.uid);
   const coupleId = membership.coupleId;
   const couple = await getDocById('couples', coupleId);
-  const [members, records, anniversaries, photos] = await Promise.all([
+  const [members, records, anniversaries, photos, whispers] = await Promise.all([
     fetchAllDocs('members', { coupleId }, 'joinedAt', 'asc'),
     fetchAllDocs('records', { coupleId }, 'createdAt', 'asc'),
     fetchAllDocs('anniversaries', { coupleId }, 'date', 'asc'),
     fetchAllDocs('photos', { coupleId }, 'createdAt', 'asc'),
+    fetchAllDocs('whispers', { coupleId }, 'createdAt', 'asc'),
   ]);
   const now = Date.now();
   const recordItems = records.map((r) => ({
@@ -936,6 +1153,26 @@ async function handleExport(user) {
     ownerUid: p.ownerUid || '',
     createdAt: p.createdAt || 0,
   }));
+  // 悄悄话导出规则：自己写的 + 对方已拆的才有正文/图片；对方未拆封的只留占位（locked=true）
+  // 不导出 partnerNickname（各自私密的称呼，不扩散给对方）
+  const whisperItems = whispers.map((w) => {
+    const openedAt = w.openedAt === undefined ? null : w.openedAt;
+    const revealed = w.authorUid === user.uid || openedAt !== null;
+    return {
+      id: w._id,
+      authorUid: w.authorUid,
+      recipientUid: w.recipientUid,
+      unlockAt: w.unlockAt || 0,
+      openedAt,
+      createdAt: w.createdAt || 0,
+      updatedAt: w.updatedAt || 0,
+      deleted: Boolean(w.deleted),
+      deletedAt: w.deletedAt === undefined ? null : w.deletedAt,
+      locked: !revealed,
+      content: revealed ? (w.content || '') : '',
+      photoFileId: revealed ? (w.photoFileId || '') : '',
+    };
+  });
   return {
     schemaVersion: EXPORT_SCHEMA_VERSION,
     app: { name: '时光流', packageName: 'com.eventflow.couple' },
@@ -944,10 +1181,16 @@ async function handleExport(user) {
     couple: couple
       ? { id: coupleId, ownerUid: couple.ownerUid, createdAt: couple.createdAt }
       : { id: coupleId, ownerUid: '', createdAt: 0 },
-    members: members.map((m) => ({ uid: m.uid, joinedAt: m.joinedAt || 0 })),
+    members: members.map((m) => ({
+      uid: m.uid,
+      joinedAt: m.joinedAt || 0,
+      avatarFileId: m.avatarFileId || '',
+      backgroundFileId: m.backgroundFileId || '',
+    })),
     records: recordItems,
     anniversaries: anniversaryItems,
     photos: photoItems,
+    whispers: whisperItems,
     counts: {
       members: members.length,
       records: recordItems.length,
@@ -957,6 +1200,8 @@ async function handleExport(user) {
       anniversariesActive: anniversaryItems.filter((a) => !a.deleted).length,
       anniversariesDeleted: anniversaryItems.filter((a) => a.deleted).length,
       photos: photoItems.length,
+      whispers: whisperItems.length,
+      whispersLocked: whisperItems.filter((w) => w.locked).length,
     },
   };
 }
@@ -978,6 +1223,11 @@ const ROUTES = [
   { method: 'POST', path: '/anniversaries/delete', handler: ({ user, body }) => handleAnniversaryDelete(user, body) },
   { method: 'POST', path: '/photos/upload', handler: ({ user, body }) => handlePhotoUpload(user, body) },
   { method: 'POST', path: '/photos/download-urls', handler: ({ user, body }) => handlePhotoDownloadUrls(user, body) },
+  { method: 'POST', path: '/profile', handler: ({ user, body }) => handleProfileUpdate(user, body) },
+  { method: 'GET', path: '/whispers', handler: ({ user }) => handleWhispersGet(user) },
+  { method: 'POST', path: '/whispers', handler: ({ user, body }) => handleWhisperCreate(user, body) },
+  { method: 'POST', path: '/whispers/open', handler: ({ user, body }) => handleWhisperOpen(user, body) },
+  { method: 'POST', path: '/whispers/delete', handler: ({ user, body }) => handleWhisperDelete(user, body) },
   { method: 'GET', path: '/export', handler: ({ user }) => handleExport(user) },
 ];
 
