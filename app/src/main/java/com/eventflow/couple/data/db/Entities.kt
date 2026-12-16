@@ -72,12 +72,20 @@ object AnniversaryKind {
     }
 }
 
-/** 生日归属（v2.7）：过生日的是自己还是对方；仅 BIRTHDAY 有意义，旧数据默认 PARTNER。 */
+/**
+ * 生日归属（v2.7）：过生日的是自己还是对方；仅 BIRTHDAY 有意义，旧数据默认 PARTNER。
+ * 存储值是**相对创建者 ownerUid** 的：SELF=创建者自己的生日，PARTNER=创建者另一半的生日。
+ * 展示/提醒必须按观看者视角换算（[isSubjectSelf]），否则换到对方手机「我/TA」会反过来。
+ */
 object BirthdayFor {
     const val SELF = "SELF"
     const val PARTNER = "PARTNER"
 
     fun normalize(raw: String?): String = if (raw == SELF) SELF else PARTNER
+
+    /** 观看者视角：这条生日的寿星是不是观看者本人。 */
+    fun isSubjectSelf(birthdayFor: String, ownerUid: String, viewerUid: String): Boolean =
+        if (ownerUid == viewerUid) birthdayFor == SELF else birthdayFor != SELF
 }
 
 /**

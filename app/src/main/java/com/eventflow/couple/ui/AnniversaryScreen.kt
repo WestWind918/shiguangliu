@@ -192,7 +192,7 @@ fun AnniversaryScreen(
                         BirthdayCard(
                             anniversary = item,
                             isMine = item.ownerUid == session.uid,
-                            isForSelf = item.birthdayFor == BirthdayFor.SELF,
+                            isForSelf = BirthdayFor.isSubjectSelf(item.birthdayFor, item.ownerUid, session.uid),
                             partnerLabel = partnerLabel,
                             togetherStart = together?.date?.let { AnniversaryMath.parseDate(it) },
                             today = today,

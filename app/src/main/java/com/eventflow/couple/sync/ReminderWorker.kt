@@ -49,7 +49,7 @@ class ReminderWorker(
                     date = it.date,
                     kind = it.kind,
                     repeatYearly = it.repeatYearly,
-                    forSelf = it.birthdayFor == BirthdayFor.SELF
+                    forSelf = BirthdayFor.isSubjectSelf(it.birthdayFor, it.ownerUid, session.uid)
                 )
             }
             val today = LocalDate.now()
