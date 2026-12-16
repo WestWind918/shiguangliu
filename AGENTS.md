@@ -52,6 +52,7 @@
 
 - 云函数从 `Authorization: Bearer <access_token>` 取 JWT，经 `/auth/v1/certs` 公钥验签并取 `sub` 作为 uid。
 - 登录用 CloudBase 邮箱验证码；access/refresh token 存 EncryptedSharedPreferences 或 DataStore + Android Keystore；401 时刷新一次，失败回登录页。
+- **刷新 token 的请求绝对不能带 `Authorization: Bearer <publishable_key>`**（认证域名 `/auth/v1/token?client_id=<环境ID>` 只带 body `grant_type=refresh_token`/`refresh_token`/`client_id` 及 `X-SDK-Version`/`x-device-id`）；带了会被当成客户端凭证刷新，返 401 `token hash not match`。刷新成功会轮换 access/refresh，必须写回新 refresh_token；只有认证服务明确 400/401 拒绝才清会话，网络异常/5xx 保留会话。
 - 申请人邀请码核销：服务端校验哈希、过期、未用、成员上限 2。
 
 ## 接口范围（首版）
