@@ -112,6 +112,11 @@ fun HomeScreen(
     // 进入主页后拉一次最新数据（时间线 + 纪念日）
     LaunchedEffect(session.coupleId) { onRefresh() }
 
+    // 切到「我的」页时静默刷新悄悄话，让信封角标与「已删除」留痕保持最新
+    LaunchedEffect(pagerState.currentPage) {
+        if (pagerState.currentPage == 2) onRefreshWhispers()
+    }
+
     LaunchedEffect(events) {
         events.collect { message ->
             snackbarHostState.currentSnackbarData?.dismiss()

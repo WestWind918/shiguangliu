@@ -78,7 +78,7 @@ interface AppDao {
     @Query("DELETE FROM member_profiles")
     suspend fun clearMemberProfiles()
 
-    @Query("SELECT * FROM whispers WHERE deleted = 0 ORDER BY createdAt DESC LIMIT 100")
+    @Query("SELECT * FROM whispers ORDER BY createdAt DESC LIMIT 100")
     fun observeWhispers(): Flow<List<WhisperEntity>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)

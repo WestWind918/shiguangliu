@@ -143,7 +143,7 @@ fun ProfileScreen(
     val myUid = session.uid
     val me = profiles.firstOrNull { it.uid == myUid }
     val partnerNickname = session.partnerNickname
-    val unopenedIncoming = whispers.count { it.authorUid != myUid && !it.opened }
+    val unopenedIncoming = whispers.count { it.authorUid != myUid && !it.opened && !it.deleted }
 
     var showWhispers by rememberSaveable { mutableStateOf(false) }
     var showWriting by rememberSaveable { mutableStateOf(false) }
@@ -678,7 +678,7 @@ private fun WhisperScreen(
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
             title = { Text("删除这封悄悄话？") },
-            text = { Text("写于 ${formatWhisperTime(target.createdAt)} 的悄悄话会从你们两个人的信箱里移除。") },
+            text = { Text("删除后会留下一条「已删除」的标记：你这边还能看到这封悄悄话的原文和图片，TA 那边只显示「发送了一条悄悄话 · 已删除」，看不到内容。") },
             confirmButton = {
                 TextButton(onClick = {
                     pendingDelete = null
@@ -703,6 +703,18 @@ private fun WhisperSectionTitle(text: String) {
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(top = 4.dp, bottom = 8.dp)
     )
+}
+
+@Composable
+private fun WhisperTag(text: String, container: Color, content: Color) {
+    Surface(color = container, shape = RoundedCornerShape(50)) {
+        Text(
+            text = text,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+            style = MaterialTheme.typography.labelSmall,
+            color = content
+        )
+    }
 }
 
 @Composable
@@ -761,7 +773,44 @@ private fun IncomingWhisperCard(
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            if (item.locked && !item.opened) {
+            if (item.deleted) {
+                // 对方删除的悄悄话：只留一条「发送过」的痕迹，正文与图片永不下发给收件人
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_mail),
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Spacer(Modifier.size(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "发送了一条悄悄话",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "写于 ${formatWhisperTime(item.createdAt)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    WhisperTag(
+                        "已删除",
+                        MaterialTheme.colorScheme.surfaceVariant,
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else if (item.locked && !item.opened) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
@@ -868,29 +917,49 @@ private fun MyWhisperCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "写于 ${formatWhisperTime(item.createdAt)}",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (item.deleted) MaterialTheme.colorScheme.onSurfaceVariant
+                            else MaterialTheme.colorScheme.onSurface
+                        )
+                        if (item.deleted) {
+                            Spacer(Modifier.size(8.dp))
+                            WhisperTag(
+                                "已删除",
+                                MaterialTheme.colorScheme.surfaceVariant,
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                     Text(
-                        text = "写于 ${formatWhisperTime(item.createdAt)}",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = if (item.openedAt != null) {
-                            "TA 已拆阅 · ${formatWhisperTime(item.openedAt)}"
-                        } else {
-                            "TA 还没拆 · ${formatWhisperTime(item.unlockAt)} 之后可拆"
+                        text = when {
+                            item.deleted -> if (item.openedAt != null) {
+                                "已删除 · TA 已拆阅过，只有你还看得到这封信"
+                            } else {
+                                "已删除 · TA 还没拆到，只有你还看得到这封信"
+                            }
+                            item.openedAt != null -> "TA 已拆阅 · ${formatWhisperTime(item.openedAt)}"
+                            else -> "TA 还没拆 · ${formatWhisperTime(item.unlockAt)} 之后可拆"
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (item.openedAt != null) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onSurfaceVariant
+                        color = when {
+                            item.deleted -> MaterialTheme.colorScheme.onSurfaceVariant
+                            item.openedAt != null -> MaterialTheme.colorScheme.primary
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
                     )
                 }
-                TextButton(onClick = onDeleteRequest, enabled = !deleting) {
-                    Text(
-                        text = if (deleting) "删除中…" else "删除",
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.labelMedium
-                    )
+                if (!item.deleted) {
+                    TextButton(onClick = onDeleteRequest, enabled = !deleting) {
+                        Text(
+                            text = if (deleting) "删除中…" else "删除",
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
                 }
             }
             if (item.content.isNotBlank()) {
