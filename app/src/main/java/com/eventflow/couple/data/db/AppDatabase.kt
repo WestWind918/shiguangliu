@@ -15,7 +15,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         MemberProfileEntity::class,
         WhisperEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -94,9 +94,18 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** v5：生日纪念日区分是谁的生日（birthdayFor：SELF / PARTNER，旧数据默认 PARTNER）。 */
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `anniversaries` ADD COLUMN `birthdayFor` TEXT NOT NULL DEFAULT 'PARTNER'"
+                )
+            }
+        }
+
         fun build(context: Context): AppDatabase =
             Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, "eventflow.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .build()
     }
 }

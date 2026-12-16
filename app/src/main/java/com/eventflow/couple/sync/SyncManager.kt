@@ -7,6 +7,7 @@ import com.eventflow.couple.data.ApiException
 import com.eventflow.couple.data.AuthManager
 import com.eventflow.couple.data.db.AnniversaryEntity
 import com.eventflow.couple.data.db.AnniversaryKind
+import com.eventflow.couple.data.db.BirthdayFor
 import com.eventflow.couple.data.db.AppDatabase
 import com.eventflow.couple.data.db.MemberProfileEntity
 import com.eventflow.couple.data.db.RecordEntity
@@ -413,7 +414,8 @@ class SyncManager(
         title: String,
         date: String,
         repeatYearly: Boolean,
-        kind: String = AnniversaryKind.OTHER
+        kind: String = AnniversaryKind.OTHER,
+        birthdayFor: String = BirthdayFor.PARTNER
     ): AnniversaryEntity {
         val id = UUID.randomUUID().toString()
         val data = api.post(
@@ -424,6 +426,7 @@ class SyncManager(
                 .put("date", date)
                 .put("repeatYearly", repeatYearly)
                 .put("kind", kind)
+                .put("birthdayFor", if (kind == AnniversaryKind.BIRTHDAY) BirthdayFor.normalize(birthdayFor) else "")
         )
         val item = data.optJSONObject("anniversary")?.toAnniversaryEntity()
             ?: throw IllegalStateException("服务端返回数据异常")
@@ -482,6 +485,7 @@ private fun JSONObject.toAnniversaryEntity(): AnniversaryEntity = AnniversaryEnt
     date = str("date"),
     repeatYearly = optBoolean("repeatYearly", false),
     kind = AnniversaryKind.normalize(str("kind").ifEmpty { null }),
+    birthdayFor = BirthdayFor.normalize(str("birthdayFor").ifEmpty { null }),
     createdAt = optLong("createdAt", 0L),
     updatedAt = optLong("updatedAt", 0L),
     deleted = optBoolean("deleted", false),

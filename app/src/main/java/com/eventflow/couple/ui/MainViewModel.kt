@@ -12,6 +12,7 @@ import com.eventflow.couple.data.PhotoUrlCache
 import com.eventflow.couple.data.toUserMessage
 import com.eventflow.couple.data.db.AnniversaryEntity
 import com.eventflow.couple.data.db.AnniversaryKind
+import com.eventflow.couple.data.db.BirthdayFor
 import com.eventflow.couple.data.db.MemberProfileEntity
 import com.eventflow.couple.data.db.RecordEntity
 import com.eventflow.couple.data.db.RecordSyncState
@@ -91,6 +92,8 @@ data class AnniversaryUiState(
     val date: String = "",
     val kind: String = AnniversaryKind.TOGETHER,
     val repeatYearly: Boolean = true,
+    /** 生日归属（仅 BIRTHDAY 有意义）：SELF=我，PARTNER=对方 */
+    val birthdayFor: String = BirthdayFor.PARTNER,
     val saving: Boolean = false,
     val error: String? = null,
     /** 新增表单是否展开（默认收起，点「＋ 新增」才展开类型选项与输入框） */
@@ -697,6 +700,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    /** 切换生日归属：我 / 对方（显示为会话里「对 TA 的称呼」，未设置为「TA」）。 */
+    fun selectBirthdayFor(value: String) {
+        _anniversary.value = _anniversary.value.copy(
+            birthdayFor = BirthdayFor.normalize(value),
+            error = null
+        )
+    }
+
     fun addAnniversary() {
         val state = _anniversary.value
         val title = state.title.trim()
@@ -743,7 +754,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     AnniversaryKind.COUNTDOWN -> false
                     else -> state.repeatYearly
                 }
-                repo.addAnniversary(title, parsed.toString(), repeat, state.kind)
+                repo.addAnniversary(
+                    title,
+                    parsed.toString(),
+                    repeat,
+                    state.kind,
+                    if (state.kind == AnniversaryKind.BIRTHDAY) {
+                        BirthdayFor.normalize(state.birthdayFor)
+                    } else {
+                        ""
+                    }
+                )
                 // 今天命中的日子立即触发一次提醒检查（Worker 按日期去重）
                 ReminderScheduler.runNow(getApplication())
                 val nextKind = when (state.kind) {

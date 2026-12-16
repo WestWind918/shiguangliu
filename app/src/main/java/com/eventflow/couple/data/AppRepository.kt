@@ -64,8 +64,9 @@ class AppRepository(
         title: String,
         date: String,
         repeatYearly: Boolean,
-        kind: String
-    ): AnniversaryEntity = sync.addAnniversary(title, date, repeatYearly, kind)
+        kind: String,
+        birthdayFor: String
+    ): AnniversaryEntity = sync.addAnniversary(title, date, repeatYearly, kind, birthdayFor)
 
     suspend fun deleteAnniversary(id: String) = sync.deleteAnniversary(id)
 

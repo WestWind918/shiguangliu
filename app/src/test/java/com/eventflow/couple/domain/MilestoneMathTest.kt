@@ -103,4 +103,26 @@ class MilestoneMathTest {
         val birthday = d("2000-12-01")
         assertEquals(1, MilestoneMath.birthdayOrdinal(birthday, d("2026-12-01"), d("2026-12-01")))
     }
+
+    @Test
+    fun birthdayOrdinalNote_distinguishesWhoAndFutureTense() {
+        // 还没到生日：说「这将是」，不说成已经陪 TA 过了
+        assertEquals(
+            "这将是你陪 TA 过的第 2 个生日",
+            MilestoneMath.birthdayOrdinalNote(forSelf = false, ordinal = 2, isToday = false)
+        )
+        assertEquals(
+            "这将是 TA 陪你过的第 2 个生日",
+            MilestoneMath.birthdayOrdinalNote(forSelf = true, ordinal = 2, isToday = false)
+        )
+        // 当天
+        assertEquals(
+            "今天是你陪 TA 过的第 1 个生日",
+            MilestoneMath.birthdayOrdinalNote(forSelf = false, ordinal = 1, isToday = true)
+        )
+        assertEquals(
+            "今天是 TA 陪你过的第 1 个生日",
+            MilestoneMath.birthdayOrdinalNote(forSelf = true, ordinal = 1, isToday = true)
+        )
+    }
 }

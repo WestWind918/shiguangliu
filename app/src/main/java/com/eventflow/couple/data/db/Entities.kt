@@ -72,10 +72,19 @@ object AnniversaryKind {
     }
 }
 
+/** 生日归属（v2.7）：过生日的是自己还是对方；仅 BIRTHDAY 有意义，旧数据默认 PARTNER。 */
+object BirthdayFor {
+    const val SELF = "SELF"
+    const val PARTNER = "PARTNER"
+
+    fun normalize(raw: String?): String = if (raw == SELF) SELF else PARTNER
+}
+
 /**
  * 纪念日（软删除；仅 deleted = 0 展示）。
  * repeatYearly = true 时按每年同月同日计算下一个周年（2 月 29 日在平年落到 2 月 28 日）。
  * kind（M8）区分在一起起始日 / 生日 / 约定倒计时 / 其他。
+ * birthdayFor（v2.7）生日归属：SELF=自己的生日，PARTNER=对方的生日（非生日为空或忽略）。
  */
 @Entity(tableName = "anniversaries")
 data class AnniversaryEntity(
@@ -86,6 +95,7 @@ data class AnniversaryEntity(
     val date: String,
     val repeatYearly: Boolean = false,
     val kind: String = AnniversaryKind.OTHER,
+    val birthdayFor: String = BirthdayFor.PARTNER,
     val createdAt: Long,
     val updatedAt: Long,
     val deleted: Boolean = false,

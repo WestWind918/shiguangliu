@@ -81,6 +81,7 @@ fun HomeScreen(
     onAnniversaryTitleChange: (String) -> Unit,
     onAnniversaryDateChange: (String) -> Unit,
     onAnniversaryKindSelect: (String) -> Unit,
+    onAnniversaryBirthdayForSelect: (String) -> Unit,
     onAnniversaryRepeatToggle: () -> Unit,
     onAnniversaryAdd: () -> Unit,
     onAnniversaryDelete: (String) -> Unit,
@@ -236,6 +237,7 @@ fun HomeScreen(
                     1 -> AnniversaryScreen(
                         session = session,
                         anniversaries = anniversaries,
+                        partnerNickname = session.partnerNickname,
                         state = anniversaryState,
                         refreshing = timeline.refreshing,
                         offlineNotice = timeline.offlineNotice,
@@ -243,6 +245,7 @@ fun HomeScreen(
                         onTitleChange = onAnniversaryTitleChange,
                         onDateChange = onAnniversaryDateChange,
                         onKindSelect = onAnniversaryKindSelect,
+                        onBirthdayForSelect = onAnniversaryBirthdayForSelect,
                         onRepeatToggle = onAnniversaryRepeatToggle,
                         onAdd = onAnniversaryAdd,
                         onDelete = onAnniversaryDelete,

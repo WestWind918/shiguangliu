@@ -90,4 +90,18 @@ object MilestoneMath {
         val n = occurrence.year - firstYear + 1
         return if (n >= 1) n else null
     }
+
+    /**
+     * 生日卡片与提醒里的「第 N 个生日」说明：
+     * 分是谁的生日（自己=TA 陪我过，对方=我陪 TA 过），且未到当天时用将来语气，不说成已经过了。
+     * @param forSelf true=我的生日
+     * @param ordinal 在一起后第 N 个（>=1）
+     * @param isToday true=生日就是今天
+     */
+    fun birthdayOrdinalNote(forSelf: Boolean, ordinal: Int, isToday: Boolean): String = when {
+        isToday && forSelf -> "今天是 TA 陪你过的第 $ordinal 个生日"
+        isToday -> "今天是你陪 TA 过的第 $ordinal 个生日"
+        forSelf -> "这将是 TA 陪你过的第 $ordinal 个生日"
+        else -> "这将是你陪 TA 过的第 $ordinal 个生日"
+    }
 }

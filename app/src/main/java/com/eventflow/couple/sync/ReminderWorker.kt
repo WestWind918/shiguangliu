@@ -16,6 +16,7 @@ import androidx.work.WorkerParameters
 import com.eventflow.couple.EventFlowApp
 import com.eventflow.couple.MainActivity
 import com.eventflow.couple.R
+import com.eventflow.couple.data.db.BirthdayFor
 import com.eventflow.couple.domain.AnniversaryLite
 import com.eventflow.couple.domain.ReminderEvent
 import com.eventflow.couple.domain.ReminderMath
@@ -47,7 +48,8 @@ class ReminderWorker(
                     title = it.title,
                     date = it.date,
                     kind = it.kind,
-                    repeatYearly = it.repeatYearly
+                    repeatYearly = it.repeatYearly,
+                    forSelf = it.birthdayFor == BirthdayFor.SELF
                 )
             }
             val today = LocalDate.now()

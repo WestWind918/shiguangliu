@@ -9,7 +9,9 @@ data class AnniversaryLite(
     val title: String,
     val date: String,
     val kind: String,
-    val repeatYearly: Boolean
+    val repeatYearly: Boolean,
+    /** 生日归属：true=我自己的生日，false=对方的生日（仅 BIRTHDAY 有意义） */
+    val forSelf: Boolean = false
 )
 
 /** 一条待发通知：key 用于同一天去重，title/message 直接给通知栏。 */
@@ -21,7 +23,7 @@ data class ReminderEvent(
 
 /**
  * 纪念日通知规则（M8，纯函数）：
- * - 生日（BIRTHDAY）：每年按公历月/日，当天 + 提前 1 天；当天带「在一起后陪 TA 过的第 N 个生日」。
+ * - 生日（BIRTHDAY）：每年按公历月/日，当天 + 提前 1 天；当天按生日归属带「你陪 TA 过的 / TA 陪你过的第 N 个生日」。
  * - 在一起（TOGETHER）：里程碑当天 + 提前 1 天（满月 / 100 天 / 520 天 / 周年，来自 [MilestoneMath]）。
  * - 约定倒计时（COUNTDOWN）：当天 + 提前 1 天。
  * - 其他（OTHER）：按 repeatYearly 走每年重复或一次性，当天 + 提前 1 天。
@@ -98,11 +100,15 @@ object ReminderMath {
         when {
             status.phase == AnniversaryPhase.TODAY -> {
                 val n = ordinalFor(status.targetDate)
-                val suffix = if (n != null) " · 在一起后陪 TA 过的第 $n 个生日" else ""
+                val suffix = when {
+                    n == null -> ""
+                    item.forSelf -> " · 这也是 TA 陪你过的第 $n 个生日"
+                    else -> " · 这也是你陪 TA 过的第 $n 个生日"
+                }
                 events["birthday:${item.id}:${status.targetDate}:today"] = ReminderEvent(
                     key = "birthday:${item.id}:${status.targetDate}:today",
                     title = "今天是「${item.title}」",
-                    message = "别忘了说生日快乐$suffix"
+                    message = if (item.forSelf) "生日快乐！$suffix" else "别忘了说生日快乐$suffix"
                 )
             }
             status.phase == AnniversaryPhase.UPCOMING && status.days == 1L -> {

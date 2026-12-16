@@ -172,6 +172,7 @@ private fun AppRoot(
                     onAnniversaryTitleChange = vm::updateAnniversaryTitle,
                     onAnniversaryDateChange = vm::updateAnniversaryDate,
                     onAnniversaryKindSelect = vm::selectAnniversaryKind,
+                    onAnniversaryBirthdayForSelect = vm::selectBirthdayFor,
                     onAnniversaryRepeatToggle = vm::toggleAnniversaryRepeat,
                     onAnniversaryAdd = vm::addAnniversary,
                     onAnniversaryDelete = vm::deleteAnniversary,

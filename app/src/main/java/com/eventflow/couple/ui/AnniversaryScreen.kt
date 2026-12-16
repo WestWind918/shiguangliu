@@ -54,6 +54,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.eventflow.couple.data.db.AnniversaryEntity
 import com.eventflow.couple.data.db.AnniversaryKind
+import com.eventflow.couple.data.db.BirthdayFor
 import com.eventflow.couple.data.db.SessionEntity
 import com.eventflow.couple.domain.AnniversaryMath
 import com.eventflow.couple.domain.AnniversaryPhase
@@ -81,6 +82,7 @@ private val HERO_GRADIENT = listOf(Color(0xFFB4634E), Color(0xFFD08A6E))
 fun AnniversaryScreen(
     session: SessionEntity,
     anniversaries: List<AnniversaryEntity>,
+    partnerNickname: String,
     state: AnniversaryUiState,
     refreshing: Boolean,
     offlineNotice: String?,
@@ -88,6 +90,7 @@ fun AnniversaryScreen(
     onTitleChange: (String) -> Unit,
     onDateChange: (String) -> Unit,
     onKindSelect: (String) -> Unit,
+    onBirthdayForSelect: (String) -> Unit,
     onRepeatToggle: () -> Unit,
     onAdd: () -> Unit,
     onDelete: (String) -> Unit,
@@ -95,6 +98,7 @@ fun AnniversaryScreen(
     onCloseForm: () -> Unit
 ) {
     val today = rememberToday()
+    val partnerLabel = session.partnerNickname.trim().ifBlank { "TA" }
     var pendingDelete by remember { mutableStateOf<AnniversaryEntity?>(null) }
     val active = remember(anniversaries) { anniversaries.filter { !it.deleted } }
     val together = active.firstOrNull { it.kind == AnniversaryKind.TOGETHER }
@@ -188,6 +192,8 @@ fun AnniversaryScreen(
                         BirthdayCard(
                             anniversary = item,
                             isMine = item.ownerUid == session.uid,
+                            isForSelf = item.birthdayFor == BirthdayFor.SELF,
+                            partnerLabel = partnerLabel,
                             togetherStart = together?.date?.let { AnniversaryMath.parseDate(it) },
                             today = today,
                             onDeleteRequest = { pendingDelete = item }
@@ -232,9 +238,11 @@ fun AnniversaryScreen(
         if (state.formOpen) {
             AnniversaryInputBar(
                 state = state,
+                partnerLabel = partnerLabel,
                 onTitleChange = onTitleChange,
                 onDateChange = onDateChange,
                 onKindSelect = onKindSelect,
+                onBirthdayForSelect = onBirthdayForSelect,
                 onRepeatToggle = onRepeatToggle,
                 onAdd = onAdd,
                 onClose = onCloseForm
@@ -414,6 +422,8 @@ private fun TogetherHeroCard(
 private fun BirthdayCard(
     anniversary: AnniversaryEntity,
     isMine: Boolean,
+    isForSelf: Boolean,
+    partnerLabel: String,
     togetherStart: LocalDate?,
     today: LocalDate,
     onDeleteRequest: () -> Unit
@@ -436,7 +446,9 @@ private fun BirthdayCard(
         Column(modifier = Modifier.padding(16.dp)) {
             CardHeader(
                 title = anniversary.title,
-                isMine = isMine,
+                badgeText = if (isForSelf) "我" else partnerLabel,
+                badgeSelf = isForSelf,
+                canDelete = isMine,
                 onDeleteRequest = onDeleteRequest
             )
             if (status != null) {
@@ -450,7 +462,11 @@ private fun BirthdayCard(
                 if (ordinal != null) {
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "在一起后陪 TA 过的第 $ordinal 个生日",
+                        text = MilestoneMath.birthdayOrdinalNote(
+                            forSelf = isForSelf,
+                            ordinal = ordinal,
+                            isToday = status.phase == AnniversaryPhase.TODAY
+                        ),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -504,7 +520,9 @@ private fun CountdownCard(
         Column(modifier = Modifier.padding(16.dp)) {
             CardHeader(
                 title = anniversary.title,
-                isMine = isMine,
+                badgeText = if (isMine) "我" else "TA",
+                badgeSelf = isMine,
+                canDelete = isMine,
                 onDeleteRequest = onDeleteRequest
             )
             if (status != null) {
@@ -576,7 +594,9 @@ private fun OtherCard(
         Column(modifier = Modifier.padding(16.dp)) {
             CardHeader(
                 title = anniversary.title,
-                isMine = isMine,
+                badgeText = if (isMine) "我" else "TA",
+                badgeSelf = isMine,
+                canDelete = isMine,
                 onDeleteRequest = onDeleteRequest
             )
             if (status != null) {
@@ -622,7 +642,9 @@ private fun OtherCard(
 @Composable
 private fun CardHeader(
     title: String,
-    isMine: Boolean,
+    badgeText: String,
+    badgeSelf: Boolean,
+    canDelete: Boolean,
     onDeleteRequest: () -> Unit
 ) {
     Row(
@@ -630,18 +652,21 @@ private fun CardHeader(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.weight(1f)
+        ) {
             Surface(
-                color = if (isMine) MaterialTheme.colorScheme.primaryContainer
+                color = if (badgeSelf) MaterialTheme.colorScheme.primaryContainer
                 else MaterialTheme.colorScheme.tertiaryContainer,
                 shape = RoundedCornerShape(50)
             ) {
                 Text(
-                    text = if (isMine) "我" else "TA",
+                    text = badgeText,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (isMine) MaterialTheme.colorScheme.onPrimaryContainer
+                    color = if (badgeSelf) MaterialTheme.colorScheme.onPrimaryContainer
                     else MaterialTheme.colorScheme.onTertiaryContainer
                 )
             }
@@ -653,7 +678,7 @@ private fun CardHeader(
                 color = MaterialTheme.colorScheme.onSurface
             )
         }
-        if (isMine) {
+        if (canDelete) {
             TextButton(onClick = onDeleteRequest) {
                 Text("删除", color = MaterialTheme.colorScheme.error)
             }
@@ -676,16 +701,18 @@ private fun Tag(text: String, container: Color, content: Color) {
 @Composable
 private fun AnniversaryInputBar(
     state: AnniversaryUiState,
+    partnerLabel: String,
     onTitleChange: (String) -> Unit,
     onDateChange: (String) -> Unit,
     onKindSelect: (String) -> Unit,
+    onBirthdayForSelect: (String) -> Unit,
     onRepeatToggle: () -> Unit,
     onAdd: () -> Unit,
     onClose: () -> Unit
 ) {
     val titleHint = when (state.kind) {
         AnniversaryKind.TOGETHER -> "在一起的日子"
-        AnniversaryKind.BIRTHDAY -> "TA 的生日 / 我的生日"
+        AnniversaryKind.BIRTHDAY -> "名称，例如 生日"
         AnniversaryKind.COUNTDOWN -> "约定，例如 一起去旅行"
         else -> "名称，例如 第一次见面"
     }
@@ -741,6 +768,42 @@ private fun AnniversaryInputBar(
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
                             selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    )
+                }
+            }
+            if (state.kind == AnniversaryKind.BIRTHDAY) {
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "谁的生日",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FilterChip(
+                        selected = state.birthdayFor == BirthdayFor.SELF,
+                        onClick = { onBirthdayForSelect(BirthdayFor.SELF) },
+                        label = { Text("我", style = MaterialTheme.typography.labelMedium) },
+                        shape = RoundedCornerShape(50),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    )
+                    FilterChip(
+                        selected = state.birthdayFor != BirthdayFor.SELF,
+                        onClick = { onBirthdayForSelect(BirthdayFor.PARTNER) },
+                        label = { Text(partnerLabel, style = MaterialTheme.typography.labelMedium) },
+                        shape = RoundedCornerShape(50),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                            selectedLabelColor = MaterialTheme.colorScheme.onTertiaryContainer
                         )
                     )
                 }

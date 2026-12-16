@@ -73,6 +73,29 @@ class ReminderMathTest {
     }
 
     @Test
+    fun birthday_selfWordingDoesNotSayAccompanyTa() {
+        val items = listOf(
+            AnniversaryLite("t", "在一起", "2026-12-01", "TOGETHER", true),
+            AnniversaryLite("b", "我的生日", "1998-12-20", "BIRTHDAY", true, forSelf = true)
+        )
+        val events = ReminderMath.eventsFor(d("2026-12-20"), items)
+        val b = events.first { it.key.startsWith("birthday:b:2026-12-20:today") }
+        assertTrue(b.message.contains("TA 陪你过的第 1 个生日"))
+        assertTrue(b.message.startsWith("生日快乐"))
+    }
+
+    @Test
+    fun birthday_partnerWordingSaysAccompanyTa() {
+        val items = listOf(
+            AnniversaryLite("t", "在一起", "2026-12-01", "TOGETHER", true),
+            AnniversaryLite("b", "TA 的生日", "1998-12-20", "BIRTHDAY", true, forSelf = false)
+        )
+        val events = ReminderMath.eventsFor(d("2026-12-20"), items)
+        val b = events.first { it.key.startsWith("birthday:b:2026-12-20:today") }
+        assertTrue(b.message.contains("你陪 TA 过的第 1 个生日"))
+    }
+
+    @Test
     fun together_togetherDateNotDuplicatedAsYearlyAnniversary() {
         // 在一起起始日当天不重复发「某纪念日」事件；周年由里程碑统一发
         val items = listOf(AnniversaryLite("t", "在一起", "2026-12-01", "TOGETHER", true))
