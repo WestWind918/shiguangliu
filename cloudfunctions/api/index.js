@@ -24,7 +24,9 @@ const PHOTO_BODY_BYTES = 3 * 1024 * 1024;
 const PHOTO_MAX_BYTES = 2 * 1024 * 1024;
 // CloudBase COS_URL 签名实际固定 120 秒（maxAge 更大也会被平台钳制为 120s）
 const PHOTO_URL_MAX_AGE = 120;
-const EXPORT_SCHEMA_VERSION = 1;
+const EXPORT_SCHEMA_VERSION = 2;
+// 纪念日类型（M8）：在一起起始日 / 生日 / 约定倒计时 / 其他
+const ANNIVERSARY_KINDS = ['TOGETHER', 'BIRTHDAY', 'COUNTDOWN', 'OTHER'];
 const EXPORT_PAGE_SIZE = 100;
 const EXPORT_MAX_ITEMS = 5000;
 const INVITE_TTL_MS = 24 * 60 * 60 * 1000;
@@ -624,12 +626,41 @@ async function handleAnniversariesGet(user) {
   };
 }
 
+function parseAnniversaryKind(value) {
+  if (value === undefined || value === null || value === '') return 'OTHER';
+  if (typeof value !== 'string' || !ANNIVERSARY_KINDS.includes(value)) {
+    throw new ApiError(400, 'INVALID_FIELD', 'kind 不合法');
+  }
+  return value;
+}
+
+/** 一个情侣空间只允许一条有效的「在一起起始日」（TOGETHER）。 */
+async function ensureSingleTogether(coupleId, selfId) {
+  const res = await db
+    .collection('anniversaries')
+    .where({ coupleId, kind: 'TOGETHER', deleted: false })
+    .limit(5)
+    .get();
+  const others = (res.data || []).filter((item) => item._id !== selfId);
+  if (others.length > 0) {
+    throw new ApiError(409, 'TOGETHER_EXISTS', '已经有在一起纪念日了');
+  }
+}
+
 async function handleAnniversaryUpsert(user, body) {
   const membership = await requireMembership(user.uid);
   const id = requireUuid(body.id, 'id');
   const title = requireText(body.title, 'title', 100);
   const date = requireDate(body.date, 'date');
-  const repeatYearly = body.repeatYearly === undefined ? false : Boolean(body.repeatYearly);
+  const kind = parseAnniversaryKind(body.kind);
+  // 类型决定重复规则：在一起/生日按年重复，倒计时一次性；其他沿用用户选择
+  const requestedRepeat = body.repeatYearly === undefined ? false : Boolean(body.repeatYearly);
+  const repeatYearly =
+    kind === 'TOGETHER' || kind === 'BIRTHDAY'
+      ? true
+      : kind === 'COUNTDOWN'
+        ? false
+        : requestedRepeat;
   const now = Date.now();
 
   const existing = await getDocById('anniversaries', id);
@@ -643,17 +674,24 @@ async function handleAnniversaryUpsert(user, body) {
     if (existing.deleted) {
       throw new ApiError(409, 'ANNIVERSARY_DELETED', '纪念日已删除');
     }
-    const patch = { title, date, repeatYearly, updatedAt: now };
+    if (kind === 'TOGETHER') {
+      await ensureSingleTogether(membership.coupleId, id);
+    }
+    const patch = { title, date, repeatYearly, kind, updatedAt: now };
     await db.collection('anniversaries').doc(id).update(patch);
     return { anniversary: Object.assign({}, existing, patch) };
   }
 
+  if (kind === 'TOGETHER') {
+    await ensureSingleTogether(membership.coupleId, id);
+  }
   const doc = {
     coupleId: membership.coupleId,
     ownerUid: user.uid,
     title,
     date,
     repeatYearly,
+    kind,
     createdAt: now,
     updatedAt: now,
     deleted: false,
@@ -884,6 +922,7 @@ async function handleExport(user) {
     title: a.title || '',
     date: a.date || '',
     repeatYearly: Boolean(a.repeatYearly),
+    kind: ANNIVERSARY_KINDS.includes(a.kind) ? a.kind : 'OTHER',
     createdAt: a.createdAt || 0,
     updatedAt: a.updatedAt || 0,
     deleted: Boolean(a.deleted),

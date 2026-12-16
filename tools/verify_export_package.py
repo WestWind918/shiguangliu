@@ -5,7 +5,7 @@
   python tools/verify_export_package.py <export.zip> [--restore-dir DIR]
 
 校验内容：
-  1. manifest.json / data.json 的 schemaVersion 一致且为 1，app/packageName 正确；
+  1. manifest.json / data.json 的 schemaVersion 一致且为 2，app/packageName 正确；
   2. manifest.files 覆盖且仅覆盖压缩包内除 manifest.json 外的全部文件，字节数与 SHA-256 全部一致；
   3. counts 与 data.json 实际数组长度、软删除数量一致；
   4. id 唯一、成员引用（authorUid/ownerUid/exportedByUid）都在 members 中，
@@ -25,7 +25,8 @@ import sqlite3
 import sys
 import zipfile
 
-EXPECTED_SCHEMA = 1
+EXPECTED_SCHEMA = 2
+ANNIVERSARY_KINDS = {"TOGETHER", "BIRTHDAY", "COUNTDOWN", "OTHER"}
 EXPECTED_APP = "时光流"
 EXPECTED_PACKAGE = "com.eventflow.couple"
 FORBIDDEN_STRINGS = ("Bearer ", "access_token", "refresh_token", "CLOUDBASE_APIKEY", "client_secret")
@@ -170,6 +171,8 @@ def verify(zf: zipfile.ZipFile):
         anniv_ids.add(aid)
         if a.get("ownerUid") not in member_uids:
             fail(f"纪念日 {aid} ownerUid 不在成员中")
+        if a.get("kind") not in ANNIVERSARY_KINDS:
+            fail(f"纪念日 {aid} kind 不合法：{a.get('kind')}")
 
     for name in ("data.json", "manifest.json"):
         text = zf.read(name).decode("utf-8")
@@ -209,7 +212,7 @@ def restore(zf: zipfile.ZipFile, data, manifest, dest):
         );
         CREATE TABLE anniversaries (
             id TEXT PRIMARY KEY, owner_uid TEXT, title TEXT, date TEXT,
-            repeat_yearly INTEGER, created_at INTEGER, updated_at INTEGER,
+            repeat_yearly INTEGER, kind TEXT, created_at INTEGER, updated_at INTEGER,
             deleted INTEGER, deleted_at INTEGER
         );
         CREATE TABLE photos (
@@ -233,10 +236,11 @@ def restore(zf: zipfile.ZipFile, data, manifest, dest):
         )
     for a in data["anniversaries"]:
         cur.execute(
-            "INSERT INTO anniversaries VALUES (?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO anniversaries VALUES (?,?,?,?,?,?,?,?,?,?)",
             (
                 a["id"], a["ownerUid"], a.get("title", ""), a.get("date", ""),
-                1 if a.get("repeatYearly") else 0, a.get("createdAt"), a.get("updatedAt"),
+                1 if a.get("repeatYearly") else 0, a.get("kind", "OTHER"),
+                a.get("createdAt"), a.get("updatedAt"),
                 1 if a.get("deleted") else 0, a.get("deletedAt"),
             ),
         )
