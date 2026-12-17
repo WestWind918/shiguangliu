@@ -273,8 +273,8 @@ fun CoupleStage(
         }
 
         val caption = when {
-            shown != null -> shown?.label
-            showHint -> if (holdingHands) "牵着手 · 点点我们" else "点点我们"
+            shown != null -> shown?.takeIf { it != CoupleAction.HOLD }?.label
+            showHint -> "点点我们"
             else -> null
         }
         if (caption != null) {

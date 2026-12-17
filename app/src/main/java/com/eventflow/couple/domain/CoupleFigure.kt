@@ -40,11 +40,14 @@ object CoupleFigure {
     fun meIsTaller(myHeightCm: Int, partnerHeightCm: Int): Boolean =
         effectiveHeight(myHeightCm) > effectiveHeight(partnerHeightCm)
 
-    /** 点击后轮换的下一个动作：HOLD → HUG → HIGH_FIVE → HEAD_PAT → HOLD；身高差不够时跳过 HEAD_PAT。 */
+    /**
+     * 点击后轮换的下一个动作（v4.3.3）：只在 HUG → HIGH_FIVE → HEAD_PAT → HUG 之间循环；
+     * HOLD（牵着手）只是默认姿态，不再作为点击动作/文案出现；身高差不够时跳过 HEAD_PAT。
+     */
     fun nextAction(current: CoupleAction, canPatHead: Boolean): CoupleAction = when (current) {
         CoupleAction.HOLD -> CoupleAction.HUG
         CoupleAction.HUG -> CoupleAction.HIGH_FIVE
         CoupleAction.HIGH_FIVE -> if (canPatHead) CoupleAction.HEAD_PAT else CoupleAction.HUG
-        CoupleAction.HEAD_PAT -> CoupleAction.HOLD
+        CoupleAction.HEAD_PAT -> CoupleAction.HUG
     }
 }

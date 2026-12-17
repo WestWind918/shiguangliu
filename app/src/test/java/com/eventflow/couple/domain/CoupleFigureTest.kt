@@ -38,11 +38,12 @@ class CoupleFigureTest {
         assertEquals(CoupleAction.HUG, CoupleFigure.nextAction(CoupleAction.HOLD, true))
         assertEquals(CoupleAction.HIGH_FIVE, CoupleFigure.nextAction(CoupleAction.HUG, true))
         assertEquals(CoupleAction.HEAD_PAT, CoupleFigure.nextAction(CoupleAction.HIGH_FIVE, true))
-        assertEquals(CoupleAction.HOLD, CoupleFigure.nextAction(CoupleAction.HEAD_PAT, true))
+        // 摸摸头之后直接回到抱一下，不再出现 HOLD（牵着手）这一档
+        assertEquals(CoupleAction.HUG, CoupleFigure.nextAction(CoupleAction.HEAD_PAT, true))
 
-        // 身高差不够：HIGH_FIVE 之后回到 HUG，不出现 HEAD_PAT
+        // 身高差不够：HIGH_FIVE 之后回到 HUG，不出现 HEAD_PAT / HOLD
         assertEquals(CoupleAction.HUG, CoupleFigure.nextAction(CoupleAction.HIGH_FIVE, false))
-        assertEquals(CoupleAction.HOLD, CoupleFigure.nextAction(CoupleAction.HEAD_PAT, false))
+        assertEquals(CoupleAction.HUG, CoupleFigure.nextAction(CoupleAction.HEAD_PAT, false))
     }
 
     @Test
