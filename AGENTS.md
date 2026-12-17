@@ -90,6 +90,12 @@
 - 时间线记录仅作者本人可编辑/删除（服务端已有校验）；客户端只对「本人 + SYNCED」记录显示编辑/删除入口。编辑沿用 `POST /records` 幂等 upsert 且保持原照片列表；删除走 `POST /records/delete` 后本地移除。
 - v4.0 真机验收已完成（2026-12-16 23:25）：两台已卸载旧 debug 包、装上同一发布签名的 `app-release.apk`（0.2.0）并登录。此后发版直接 `adb install -r app-release.apk`（同签名）可保留登录与数据；不要再用 debug 包覆盖发布签名的手机（签名不同装不上）。
 - 已知 polish（未改）：「我的」页顶部位置时右下悬浮信封会压住设置卡右侧「去开启」，点行左侧或滚动即可避开；后续调整悬浮按钮布局时一并处理。
+- v4.1（0.3.0，versionCode 3）：vivo 已覆盖安装并验收图片查看与日历选择器；iQOO 当时未连接未装 0.3.0。下一步发版前如 iQOO 连上，直接 `adb install -r app-release.apk` 即可。
+
+## 图片查看与日期选择（v4.1）
+
+- 时间线记录照片与「那年今日」缩略图点击后打开 `ui/PhotoViewer.kt` 的 `PhotoViewerDialog`（全屏黑底、双指缩放 1–5 倍、双击 2.5 倍/再双击还原、放大后可拖动、右上 × 与系统返回关闭）；查看器必须继续使用 `record-photo:<fileId>` 作为 Coil 缓存键，加载失败走 `onPhotoExpired` 重取签名链接。新增可点击大图的入口复用同一个 `PhotoViewerDialog`。
+- 纪念日日期只通过 Material3 `DatePickerDialog` 选择，不再手输 `YYYY-MM-DD`；所有日期约束与年份范围统一在 `domain/AnniversaryDateRule`（在一起/生日不晚于今天，倒计时不早于今天，其他不限；年份范围按类型收敛），`MainViewModel.selectAnniversaryKind` 切换类型时若已选日期不合法要清空，`addAnniversary` 保存校验复用同一规则；改规则必须同步 `AnniversaryDateRuleTest`。
 
 ## 真机 adb 操作经验（2026-12-16）
 

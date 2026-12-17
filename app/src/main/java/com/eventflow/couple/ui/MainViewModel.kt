@@ -18,6 +18,7 @@ import com.eventflow.couple.data.db.RecordEntity
 import com.eventflow.couple.data.db.RecordSyncState
 import com.eventflow.couple.data.db.SessionEntity
 import com.eventflow.couple.data.db.WhisperEntity
+import com.eventflow.couple.domain.AnniversaryDateRule
 import com.eventflow.couple.domain.AnniversaryMath
 import com.eventflow.couple.domain.AnniversaryPhase
 import com.eventflow.couple.domain.WhisperPresets
@@ -781,9 +782,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun selectAnniversaryKind(kind: String) {
         val normalized = AnniversaryKind.normalize(kind)
         val current = _anniversary.value
+        // 已选日期不满足新类型的约束（如先选了下个月的倒计时再切到「在一起」）就清空，让用户重新选
+        val parsed = AnniversaryMath.parseDate(current.date)
+        val keepDate = parsed != null && AnniversaryDateRule.isAllowed(normalized, parsed, LocalDate.now())
         _anniversary.value = current.copy(
             kind = normalized,
             repeatYearly = AnniversaryKind.defaultRepeatYearly(normalized, current.repeatYearly),
+            date = if (keepDate) current.date else "",
             error = null
         )
     }
@@ -821,17 +826,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _anniversary.value = state.copy(error = "已经有在一起纪念日了，可以直接删除旧的再重设")
                     return
                 }
-                if (parsed.isAfter(today)) {
-                    _anniversary.value = state.copy(error = "在一起的日子不能晚于今天")
-                    return
-                }
             }
-            AnniversaryKind.COUNTDOWN -> {
-                if (parsed.isBefore(today)) {
-                    _anniversary.value = state.copy(error = "约定的日子不能早于今天")
-                    return
-                }
-            }
+        }
+        if (!AnniversaryDateRule.isAllowed(state.kind, parsed, today)) {
+            _anniversary.value = state.copy(
+                error = AnniversaryDateRule.invalidMessage(state.kind) ?: "日期不符合当前类型"
+            )
+            return
         }
         if (state.saving) return
         viewModelScope.launch {

@@ -102,6 +102,8 @@ fun TimelineScreen(
 ) {
     val profileByUid = remember(profiles) { profiles.associateBy { it.uid } }
     var pendingDelete by remember { mutableStateOf<RecordEntity?>(null) }
+    // 点击记录照片 / 那年今日缩略图后全屏查看
+    var viewerPhoto by remember { mutableStateOf<String?>(null) }
     val today = rememberToday()
     // 那年今日：往年同月同日写下的记录（纯本地 Room 推导，不联网）
     val onThisDay = remember(records, today) {
@@ -230,7 +232,8 @@ fun TimelineScreen(
                                 partnerNickname = partnerNickname,
                                 profiles = profiles,
                                 photoUrls = photoUrls,
-                                onPhotoExpired = onPhotoExpired
+                                onPhotoExpired = onPhotoExpired,
+                                onOpenPhoto = { viewerPhoto = it }
                             )
                         }
                     }
@@ -248,6 +251,7 @@ fun TimelineScreen(
                                 avatarFileId = profileByUid[record.authorUid]?.avatarFileId.orEmpty(),
                                 photoUrls = photoUrls,
                                 onPhotoExpired = onPhotoExpired,
+                                onOpenPhoto = { viewerPhoto = it },
                                 deleting = state.deletingRecordId == record.id,
                                 onEdit = { onEditRecord(record) },
                                 onDeleteRequest = { pendingDelete = record },
@@ -366,6 +370,15 @@ fun TimelineScreen(
             }
         )
     }
+
+    viewerPhoto?.let { photoId ->
+        PhotoViewerDialog(
+            fileId = photoId,
+            url = photoUrls[photoId],
+            onDismiss = { viewerPhoto = null },
+            onPhotoExpired = onPhotoExpired
+        )
+    }
 }
 
 /**
@@ -379,7 +392,8 @@ private fun OnThisDayCard(
     partnerNickname: String,
     profiles: List<MemberProfileEntity>,
     photoUrls: Map<String, String>,
-    onPhotoExpired: (String) -> Unit
+    onPhotoExpired: (String) -> Unit,
+    onOpenPhoto: (String) -> Unit
 ) {
     val context = LocalContext.current
     val profileByUid = remember(profiles) { profiles.associateBy { it.uid } }
@@ -472,7 +486,8 @@ private fun OnThisDayCard(
                             contentDescription = "那年今日的照片",
                             modifier = Modifier
                                 .size(48.dp)
-                                .clip(RoundedCornerShape(10.dp)),
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onOpenPhoto(firstPhoto) },
                             contentScale = ContentScale.Crop,
                             onError = { onPhotoExpired(firstPhoto) }
                         )
@@ -520,6 +535,7 @@ private fun RecordCard(
     avatarFileId: String,
     photoUrls: Map<String, String>,
     onPhotoExpired: (String) -> Unit,
+    onOpenPhoto: (String) -> Unit,
     deleting: Boolean,
     onEdit: () -> Unit,
     onDeleteRequest: () -> Unit,
@@ -611,7 +627,8 @@ private fun RecordCard(
                                     contentDescription = "记录照片",
                                     modifier = Modifier
                                         .size(150.dp)
-                                        .clip(RoundedCornerShape(14.dp)),
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable { onOpenPhoto(fileId) },
                                     contentScale = ContentScale.Crop,
                                     // 签名链接约 2 分钟过期：加载失败自动重取新链接（VM 内 15s 节流）
                                     onError = { onPhotoExpired(fileId) }

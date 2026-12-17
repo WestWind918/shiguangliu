@@ -6,6 +6,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -30,15 +31,19 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -58,10 +63,13 @@ import com.eventflow.couple.data.db.AnniversaryEntity
 import com.eventflow.couple.data.db.AnniversaryKind
 import com.eventflow.couple.data.db.BirthdayFor
 import com.eventflow.couple.data.db.SessionEntity
+import com.eventflow.couple.domain.AnniversaryDateRule
 import com.eventflow.couple.domain.AnniversaryMath
 import com.eventflow.couple.domain.AnniversaryPhase
 import com.eventflow.couple.domain.MilestoneMath
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneOffset
 
 private val KIND_PRESETS = listOf(
     AnniversaryKind.TOGETHER to "在一起",
@@ -781,11 +789,14 @@ private fun AnniversaryInputBar(
         else -> "名称，例如 第一次见面"
     }
     val dateHint = when (state.kind) {
-        AnniversaryKind.TOGETHER -> "2026-12-01"
-        AnniversaryKind.BIRTHDAY -> "2002-05-20"
-        AnniversaryKind.COUNTDOWN -> "2027-01-01"
-        else -> "2026-12-25"
+        AnniversaryKind.TOGETHER -> "选择在一起的日子"
+        AnniversaryKind.BIRTHDAY -> "选择生日"
+        AnniversaryKind.COUNTDOWN -> "选择约定的日子"
+        else -> "选择日期"
     }
+    val today = rememberToday()
+    var showDatePicker by remember { mutableStateOf(false) }
+    val selectedDate = remember(state.date) { AnniversaryMath.parseDate(state.date) }
     Surface(
         color = MaterialTheme.colorScheme.surface,
         shadowElevation = 8.dp
@@ -884,15 +895,34 @@ private fun AnniversaryInputBar(
             )
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
-                    value = state.date,
-                    onValueChange = onDateChange,
+                // 日期不再手输：点开日历选择器，可选日期按纪念日类型限制（在一起/生日不晚于今天，倒计时不早于今天）
+                Surface(
+                    onClick = { showDatePicker = true },
                     modifier = Modifier.weight(1f),
-                    placeholder = { Text(dateHint) },
-                    singleLine = true,
                     shape = RoundedCornerShape(16.dp),
-                    textStyle = MaterialTheme.typography.bodyMedium
-                )
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = selectedDate?.let {
+                                "${it.year}年${it.monthValue}月${it.dayOfMonth}日"
+                            } ?: dateHint,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (selectedDate != null) MaterialTheme.colorScheme.onSurface
+                            else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "日历选择",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
                 if (state.kind == AnniversaryKind.OTHER) {
                     Spacer(Modifier.size(8.dp))
                     FilterChip(
@@ -926,7 +956,83 @@ private fun AnniversaryInputBar(
             }
         }
     }
+    if (showDatePicker) {
+        AnniversaryDatePickerDialog(
+            kind = state.kind,
+            initialDate = selectedDate ?: today,
+            today = today,
+            onDismiss = { showDatePicker = false },
+            onConfirm = { picked ->
+                showDatePicker = false
+                onDateChange(picked.toString())
+            }
+        )
+    }
 }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AnniversaryDatePickerDialog(
+    kind: String,
+    initialDate: LocalDate,
+    today: LocalDate,
+    onDismiss: () -> Unit,
+    onConfirm: (LocalDate) -> Unit
+) {
+    val selectableDates = remember(kind, today) {
+        object : SelectableDates {
+            override fun isSelectableDate(utcTimeMillis: Long): Boolean =
+                AnniversaryDateRule.isAllowed(kind, utcToLocalDate(utcTimeMillis), today)
+        }
+    }
+    val datePickerState = rememberDatePickerState(
+        initialSelectedDateMillis = localToUtcMillis(initialDate),
+        yearRange = AnniversaryDateRule.yearRange(kind, today),
+        selectableDates = selectableDates
+    )
+    val title = when (AnniversaryKind.normalize(kind)) {
+        AnniversaryKind.TOGETHER -> "选择在一起的日子"
+        AnniversaryKind.BIRTHDAY -> "选择生日"
+        AnniversaryKind.COUNTDOWN -> "选择约定的日子"
+        else -> "选择日期"
+    }
+    DatePickerDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val picked = datePickerState.selectedDateMillis?.let(::utcToLocalDate)
+                    if (picked != null) onConfirm(picked) else onDismiss()
+                },
+                enabled = datePickerState.selectedDateMillis != null
+            ) {
+                Text("确定")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    ) {
+        DatePicker(
+            state = datePickerState,
+            title = {
+                Text(
+                    text = title,
+                    modifier = Modifier.padding(start = 24.dp, top = 16.dp),
+                    style = MaterialTheme.typography.labelLarge
+                )
+            },
+            showModeToggle = true
+        )
+    }
+}
+
+/** 日历选择器用 UTC 零点毫秒表示日期（与 Material3 DatePicker 约定一致）。 */
+private fun localToUtcMillis(date: LocalDate): Long =
+    date.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+
+private fun utcToLocalDate(utcMillis: Long): LocalDate =
+    Instant.ofEpochMilli(utcMillis).atZone(ZoneOffset.UTC).toLocalDate()
 
 private fun formatDate(date: LocalDate): String =
     "%04d.%02d.%02d".format(date.year, date.monthValue, date.dayOfMonth)
