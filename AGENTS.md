@@ -90,7 +90,7 @@
 - 时间线记录仅作者本人可编辑/删除（服务端已有校验）；客户端只对「本人 + SYNCED」记录显示编辑/删除入口。编辑沿用 `POST /records` 幂等 upsert 且保持原照片列表；删除走 `POST /records/delete` 后本地移除。
 - v4.0 真机验收已完成（2026-12-16 23:25）：两台已卸载旧 debug 包、装上同一发布签名的 `app-release.apk`（0.2.0）并登录。此后发版直接 `adb install -r app-release.apk`（同签名）可保留登录与数据；不要再用 debug 包覆盖发布签名的手机（签名不同装不上）。
 - 已知 polish（未改）：「我的」页顶部位置时右下悬浮信封会压住设置卡右侧「去开启」，点行左侧或滚动即可避开；后续调整悬浮按钮布局时一并处理。
-- v4.1（0.3.0，versionCode 3）：vivo 已覆盖安装并验收图片查看与日历选择器；iQOO 当时未连接未装 0.3.0。下一步发版前如 iQOO 连上，直接 `adb install -r app-release.apk` 即可。
+- v4.1（0.3.0，versionCode 3）：vivo、iQOO 均已覆盖安装（保留登录）并验收图片全屏查看与纪念日日历选择器（iQOO 19:33 复测通过）。后续发版继续 `adb install -r app-release.apk`。
 
 ## 图片查看与日期选择（v4.1）
 
