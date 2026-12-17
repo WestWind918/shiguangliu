@@ -241,6 +241,8 @@ private fun NightSkyHero(
             myHeightCm = myHeightCm,
             partnerGender = partnerGender,
             partnerHeightCm = partnerHeightCm,
+            // 当天两人都点亮（同框）后，小人默认就常驻牵着手
+            holdingHands = summary.todayBoth,
             modifier = Modifier.fillMaxSize()
         )
         if (celebrateDays != null) {
