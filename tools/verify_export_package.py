@@ -5,7 +5,7 @@
   python tools/verify_export_package.py <export.zip> [--restore-dir DIR]
 
 校验内容：
-  1. manifest.json / data.json 的 schemaVersion 一致且为 6，app/packageName 正确；
+  1. manifest.json / data.json 的 schemaVersion 一致且为 7，app/packageName 正确；
   2. manifest.files 覆盖且仅覆盖压缩包内除 manifest.json 外的全部文件，字节数与 SHA-256 全部一致；
   3. counts 与 data.json 实际数组长度、软删除数量一致；
   4. id 唯一、成员引用（authorUid/ownerUid/exportedByUid）都在 members 中，
@@ -16,7 +16,8 @@
   7. 生日（BIRTHDAY）必须带 birthdayFor=SELF/PARTNER；非生日该字段为空；
   8. 已删除悄悄话留痕：导出者自己写的（含已删）可保留正文/图片（locked=false），
      对方写的已删除条目即使曾拆阅也只留 locked=true 空占位；
-  9. v4.2 星空点亮 checkins：id 唯一、uid 属于成员、date 为合法 YYYY-MM-DD。
+  9. v4.2 星空点亮 checkins：id 唯一、uid 属于成员、date 为合法 YYYY-MM-DD；
+ 10. v4.3 成员形象：gender ∈ {M, F, ""}，heightCm 为 0 或 140..210。
 
 --restore-dir DIR 会在另一台设备（电脑）上完整还原：
   写出 data.json、manifest.json、photos/ 原图，并生成 restored.sqlite
@@ -31,7 +32,7 @@ import sqlite3
 import sys
 import zipfile
 
-EXPECTED_SCHEMA = 6
+EXPECTED_SCHEMA = 7
 ANNIVERSARY_KINDS = {"TOGETHER", "BIRTHDAY", "COUNTDOWN", "OTHER"}
 PHOTO_KINDS_HINT = ("image/jpeg", "image/png", "image/webp")
 EXPECTED_APP = "时光流"
@@ -177,6 +178,11 @@ def verify(zf: zipfile.ZipFile):
 
     # 成员资料（M9）：头像/背景 fileId 必须在照片集合中
     for m in members:
+        if m.get("gender") not in (None, "", "M", "F"):
+            fail(f"成员 {m.get('uid')} 的 gender 不合法：{m.get('gender')}")
+        hcm = m.get("heightCm", 0)
+        if not isinstance(hcm, int) or (hcm != 0 and not (140 <= hcm <= 210)):
+            fail(f"成员 {m.get('uid')} 的 heightCm 不合法：{hcm}")
         for field in ("avatarFileId", "backgroundFileId"):
             fid = m.get(field) or ""
             if fid and fid not in photo_by_file:
@@ -265,7 +271,8 @@ def restore(zf: zipfile.ZipFile, data, manifest, dest):
         CREATE TABLE couple (id TEXT PRIMARY KEY, owner_uid TEXT, created_at INTEGER);
         CREATE TABLE members (
             uid TEXT PRIMARY KEY, joined_at INTEGER,
-            avatar_file_id TEXT, background_file_id TEXT
+            avatar_file_id TEXT, background_file_id TEXT,
+            gender TEXT, height_cm INTEGER
         );
         CREATE TABLE records (
             id TEXT PRIMARY KEY, author_uid TEXT, content TEXT, mood TEXT, date TEXT,
@@ -296,8 +303,9 @@ def restore(zf: zipfile.ZipFile, data, manifest, dest):
     cur.execute("INSERT INTO couple VALUES (?,?,?)", (c["id"], c.get("ownerUid"), c.get("createdAt")))
     for m in data["members"]:
         cur.execute(
-            "INSERT INTO members VALUES (?,?,?,?)",
-            (m["uid"], m.get("joinedAt"), m.get("avatarFileId", ""), m.get("backgroundFileId", "")),
+            "INSERT INTO members VALUES (?,?,?,?,?,?)",
+            (m["uid"], m.get("joinedAt"), m.get("avatarFileId", ""), m.get("backgroundFileId", ""),
+             m.get("gender", ""), m.get("heightCm", 0)),
         )
     for r in data["records"]:
         cur.execute(

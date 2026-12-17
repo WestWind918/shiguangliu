@@ -52,6 +52,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.eventflow.couple.data.db.CheckinEntity
+import com.eventflow.couple.data.db.MemberProfileEntity
 import com.eventflow.couple.data.db.SessionEntity
 import com.eventflow.couple.domain.DayStar
 import com.eventflow.couple.domain.StarSky
@@ -97,6 +98,7 @@ private val DECOR_STARS: List<SkyDot> = run {
 @Composable
 fun SpaceScreen(
     session: SessionEntity,
+    profiles: List<MemberProfileEntity>,
     partnerNickname: String,
     checkins: List<CheckinEntity>,
     state: SpaceUiState,
@@ -119,10 +121,12 @@ fun SpaceScreen(
     }
     val litDates = remember(dayMap) { dayMap.keys.sorted() }
     val partnerLabel = partnerNickname.ifBlank { "TA" }
+    val myProfile = remember(profiles, myUid) { profiles.firstOrNull { it.uid == myUid } }
+    val partnerProfile = remember(profiles, partnerUid) { profiles.firstOrNull { it.uid == partnerUid } }
     var month by remember { mutableStateOf(YearMonth.from(today)) }
     val context = LocalContext.current
     var celebrateDays by remember { mutableStateOf<Int?>(null) }
-    val skyHeight = (LocalConfiguration.current.screenHeightDp * 0.64f).dp
+    val skyHeight = (LocalConfiguration.current.screenHeightDp * 0.70f).dp
 
     // 同框里程碑：当天双方都点亮后检查是否刚好达成；每个档位当天只播一次
     LaunchedEffect(summary.todayBoth, summary.togetherDays, today) {
@@ -145,6 +149,10 @@ fun SpaceScreen(
                 dayMap = dayMap,
                 summary = summary,
                 partnerLabel = partnerLabel,
+                myGender = myProfile?.gender.orEmpty(),
+                myHeightCm = myProfile?.heightCm ?: 0,
+                partnerGender = partnerProfile?.gender.orEmpty(),
+                partnerHeightCm = partnerProfile?.heightCm ?: 0,
                 lighting = state.lighting,
                 celebrateDays = celebrateDays,
                 onCelebrationFinished = { celebrateDays = null },
@@ -179,7 +187,7 @@ fun SpaceScreen(
         }
         item(key = "footnote") {
             Text(
-                text = "同框 = 同一天两个人都点亮了。一个人来星会暗一点，两个人都来才会一起亮；今天没人来也没关系，星星只增不减。",
+                text = "同框 = 同一天两个人都点亮了；点一下夜空里的小人，会牵手、拥抱、击掌或摸摸头。今天没人来也没关系，星星只增不减。",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 20.dp)
@@ -195,6 +203,10 @@ private fun NightSkyHero(
     dayMap: Map<LocalDate, DayStar>,
     summary: StarSummary,
     partnerLabel: String,
+    myGender: String,
+    myHeightCm: Int,
+    partnerGender: String,
+    partnerHeightCm: Int,
     lighting: Boolean,
     celebrateDays: Int?,
     onCelebrationFinished: () -> Unit,
@@ -224,6 +236,13 @@ private fun NightSkyHero(
         if (flyingStar) {
             FlyingStar(todayIndex = todayIndex, color = MY_STAR, onFinished = { flyingStar = false })
         }
+        CoupleStage(
+            myGender = myGender,
+            myHeightCm = myHeightCm,
+            partnerGender = partnerGender,
+            partnerHeightCm = partnerHeightCm,
+            modifier = Modifier.fillMaxSize()
+        )
         if (celebrateDays != null) {
             SkyMilestoneOverlay(
                 days = celebrateDays,
@@ -262,7 +281,7 @@ private fun NightSkyHero(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 18.dp)
+                .padding(horizontal = 20.dp, vertical = 14.dp)
         ) {
             Text(
                 text = skyTitle(summary, partnerLabel),

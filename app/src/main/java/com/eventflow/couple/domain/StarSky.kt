@@ -42,11 +42,11 @@ object StarSky {
      */
     const val STAR_CAPACITY = 600
 
-    /** 星位带占夜空高度的上 ~64%，下方留空给 v4.3 的纸片小人站位。 */
+    /** 星位带占夜空高度的 0.17..0.55，下方留空给 v4.3 的纸片小人站位。 */
     private const val BAND_X0 = 0.07f
     private const val BAND_X1 = 0.93f
-    private const val BAND_Y0 = 0.21f
-    private const val BAND_Y1 = 0.68f
+    private const val BAND_Y0 = 0.17f
+    private const val BAND_Y1 = 0.55f
 
     /**
      * 第 [index] 个日子的星位（v4.2.1）：R2 低差异序列（黄金比例二维版）铺满星位带。

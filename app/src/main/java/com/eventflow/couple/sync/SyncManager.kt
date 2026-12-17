@@ -69,7 +69,9 @@ class SyncManager(
                         MemberProfileEntity(
                             uid = uid,
                             avatarFileId = item.str("avatarFileId"),
-                            backgroundFileId = item.str("backgroundFileId")
+                            backgroundFileId = item.str("backgroundFileId"),
+                            gender = item.str("gender"),
+                            heightCm = item.optInt("heightCm", 0)
                         )
                     )
                 }
@@ -253,12 +255,16 @@ class SyncManager(
     suspend fun updateProfile(
         partnerNickname: String? = null,
         avatarFileId: String? = null,
-        backgroundFileId: String? = null
+        backgroundFileId: String? = null,
+        gender: String? = null,
+        heightCm: Int? = null
     ): JSONObject {
         val body = JSONObject()
         if (partnerNickname != null) body.put("partnerNickname", partnerNickname)
         if (avatarFileId != null) body.put("avatarFileId", avatarFileId)
         if (backgroundFileId != null) body.put("backgroundFileId", backgroundFileId)
+        if (gender != null) body.put("gender", gender)
+        if (heightCm != null) body.put("heightCm", heightCm)
         val data = api.post("/profile", body)
         val uid = dao.getSession()?.uid.orEmpty()
         val avatar = data.str("avatarFileId")
@@ -266,7 +272,13 @@ class SyncManager(
         updateSession { it.copy(partnerNickname = data.str("partnerNickname")) }
         if (uid.isNotEmpty()) {
             dao.upsertMemberProfile(
-                MemberProfileEntity(uid = uid, avatarFileId = avatar, backgroundFileId = background)
+                MemberProfileEntity(
+                    uid = uid,
+                    avatarFileId = avatar,
+                    backgroundFileId = background,
+                    gender = data.str("gender"),
+                    heightCm = data.optInt("heightCm", 0)
+                )
             )
         }
         return data

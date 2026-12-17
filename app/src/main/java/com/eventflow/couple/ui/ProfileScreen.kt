@@ -44,6 +44,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -134,6 +135,7 @@ fun ProfileScreen(
     onUploadAvatar: (Bitmap) -> Unit,
     onUploadBackground: (Bitmap) -> Unit,
     onSaveNickname: (String) -> Unit,
+    onSaveFigure: (String, Int) -> Unit,
     onPhotosNeeded: (List<String>) -> Unit,
     onPhotoExpired: (String) -> Unit,
     onRefreshWhispers: () -> Unit,
@@ -170,6 +172,7 @@ fun ProfileScreen(
     var showWhispers by rememberSaveable { mutableStateOf(false) }
     var showWriting by rememberSaveable { mutableStateOf(false) }
     var showNicknameDialog by remember { mutableStateOf(false) }
+    var showFigureDialog by remember { mutableStateOf(false) }
     var showLogoutConfirm by remember { mutableStateOf(false) }
     var showLegal by remember { mutableStateOf(false) }
     var cropRequest by remember { mutableStateOf<CropRequest?>(null) }
@@ -432,6 +435,34 @@ fun ProfileScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .clickable { showFigureDialog = true }
+                                    .padding(horizontal = 16.dp, vertical = 15.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "我的小人形象",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "出现在「空间」星空下的小人，自己设置性别和身高",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Text(
+                                    text = figureLabel(me?.gender.orEmpty(), me?.heightCm ?: 0),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
                                     .clickable(enabled = !exporting) { onExport() }
                                     .padding(horizontal = 16.dp, vertical = 15.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -599,6 +630,19 @@ fun ProfileScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showNicknameDialog = false }) { Text("取消") }
+            }
+        )
+    }
+
+    if (showFigureDialog) {
+        FigureDialog(
+            initialGender = me?.gender.orEmpty(),
+            initialHeightCm = me?.heightCm ?: 0,
+            saving = profileState.savingFigure,
+            onDismiss = { showFigureDialog = false },
+            onConfirm = { gender, heightCm ->
+                onSaveFigure(gender, heightCm)
+                showFigureDialog = false
             }
         )
     }
@@ -1255,4 +1299,89 @@ private fun WhisperWriteForm(
         )
         Spacer(Modifier.height(28.dp))
     }
+}
+
+
+private fun figureLabel(gender: String, heightCm: Int): String {
+    val g = when (gender) {
+        "M" -> "男生"
+        "F" -> "女生"
+        else -> "中性"
+    }
+    val h = if (heightCm == 0) "默认" else "${heightCm}cm"
+    return "$g · $h"
+}
+
+/** v4.3 我的小人形象：选性别（配色/发型）+ 身高（整体等比缩放，不改动作骨架）。 */
+@Composable
+private fun FigureDialog(
+    initialGender: String,
+    initialHeightCm: Int,
+    saving: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (String, Int) -> Unit
+) {
+    var gender by remember { mutableStateOf(initialGender) }
+    var heightCm by remember { mutableStateOf(if (initialHeightCm == 0) 170 else initialHeightCm) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("我的小人形象") },
+        text = {
+            Column {
+                Text(
+                    text = "性别决定配色和发型",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("M" to "男生", "F" to "女生", "" to "中性").forEach { (value, label) ->
+                        FilterChip(
+                            selected = gender == value,
+                            onClick = { gender = value },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "身高",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "${heightCm}cm",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                Slider(
+                    value = heightCm.toFloat(),
+                    onValueChange = { heightCm = it.toInt().coerceIn(140, 210) },
+                    valueRange = 140f..210f,
+                    steps = 69
+                )
+                Text(
+                    text = "身高只影响小人的整体高度，不会把动作拉变形；两人差 12cm 以上才会「摸摸头」，否则换成击掌。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !saving,
+                onClick = { onConfirm(gender, heightCm) }
+            ) { Text(if (saving) "保存中…" else "保存") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    )
 }

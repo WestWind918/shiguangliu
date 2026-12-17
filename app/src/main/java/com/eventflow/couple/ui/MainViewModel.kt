@@ -114,6 +114,7 @@ data class ProfileUiState(
     val uploadingAvatar: Boolean = false,
     val uploadingBackground: Boolean = false,
     val savingNickname: Boolean = false,
+    val savingFigure: Boolean = false,
     val error: String? = null
 )
 
@@ -947,6 +948,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** 设置/清空我对 TA 的称呼（≤16 字；空字符串表示恢复默认「TA」）。 */
+    /** v4.3 纸片小人形象：保存我的性别（M/F/""）与身高（140..210，0=默认）。 */
+    fun saveFigure(gender: String, heightCm: Int) {
+        if (_profile.value.savingFigure) return
+        val g = if (gender == "M" || gender == "F") gender else ""
+        val h = if (heightCm == 0) 0 else heightCm.coerceIn(140, 210)
+        viewModelScope.launch {
+            _profile.value = _profile.value.copy(savingFigure = true, error = null)
+            try {
+                repo.updateProfile(gender = g, heightCm = h)
+                _profile.value = _profile.value.copy(savingFigure = false)
+                _events.tryEmit("小人形象已更新")
+            } catch (e: Throwable) {
+                _profile.value = _profile.value.copy(savingFigure = false, error = e.toUserMessage())
+                _events.tryEmit(e.toUserMessage())
+            }
+        }
+    }
+
     fun updatePartnerNickname(value: String) {
         if (_profile.value.savingNickname) return
         val name = value.trim().take(16)

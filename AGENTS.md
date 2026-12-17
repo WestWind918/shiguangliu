@@ -53,6 +53,8 @@
 - 一个 uid 只能属于一个情侣空间。新增集合/字段前先问用户并同步更新方案。
 - `anniversaries.kind`（M8，`TOGETHER/BIRTHDAY/COUNTDOWN/OTHER`，旧数据默认 `OTHER`）：`TOGETHER`（在一起起始日）每空间仅 1 条（服务端 409 `TOGETHER_EXISTS`）；`repeatYearly` 由服务端按 kind 归一化（在一起/生日按年，倒计时一次性）；`birthdayFor`（v2.7，`SELF/PARTNER`，仅生日有意义，旧数据默认 `PARTNER`）**相对创建者 `ownerUid`** 标明是谁的生日：新增表单选「我 / 对 TA 的称呼（空则 TA）」，展示与提醒必须用 `BirthdayFor.isSubjectSelf(birthdayFor, ownerUid, viewerUid)` 换算成观看者视角；卡片头部胶囊显示换算后的「我」或 `session.partnerNickname`（空则「TA」）；未到当天时文案必须用将来语气（`MilestoneMath.birthdayOrdinalNote`：「这将是…」），当天才说「今天是…」。里程碑（满月/每 30 天/100 天/520 天/周年）与「第 N 个生日」全部由起始日客户端本地推导，**不得落库成额外记录**；日期类逻辑放 `domain/` 纯函数并补 JUnit。
 - M9 资料：`members` 加 `avatarFileId / backgroundFileId / partnerNickname`；只能通过 `POST /api/profile` 改自己的文档；头像/背景 fileId 必须在当前空间 `photos` 中；`partnerNickname`（我对对方的称呼，≤16 字）只返回给本人（bootstrap 的 `myPartnerNickname`），**不得返回给另一方、不得写进导出**。
+- v4.3 纸片小人形象：`members` 增 `gender`（`M`/`F`/`''` 中性）与 `heightCm`（0=默认 170，或 140..210），仅本人可经 `POST /api/profile` 修改；bootstrap 的 members 带出、导出 schema 7 的 members 也带出（`verify_export_package.py` 同步）。Room v7（`member_profiles` 加两列）。「我的」页「我的小人形象」弹窗改这两项；形象是个人资料不是空间数据。
+- 纸片小人规则全在 `domain/CoupleFigure`（身高 0/非法回退 170、夹紧 140..210；`heightScale` 只做整体等比缩放不得拉伸宽度；摸头需身高差 ≥12cm 否则由 `nextAction` 跳过换击掌）；`ui/CoupleStage.kt` 是低精度 2D 平涂拼贴（头/身/腿/双臂/发型简单图形，禁止引入骨骼绑定或 3D），男生雾蓝、女生暖珊瑚+长发、中性米杏；「我」固定站左朝右、TA 站右朝左；点击只在站位区（夜空高度 45%..84%）触发，动作是一次性补间（约 0.42s 进 / 停 1.5s / 0.38s 回）播完回待机，不做常驻循环；星星带为 0.17..0.55、夜空占屏高 70%，下方留给小人。
 - v4.2 星空点亮 `checkins`：`_id = uid + "_" + date`（YYYY-MM-DD 本地日期），字段 `coupleId / uid / date / createdAt`；每人每天最多一条，`POST /api/checkins {date}` 幂等（服务端只接受北京日期 ±1 天内的「今天」，超出 400 `CHECKIN_DATE_OUT_OF_RANGE`），`GET /api/checkins` 返回本空间全部记录；同一天两人都有记录 = 同框（双星）；无删除接口、断签不清零。导出 schema 6 带 `checkins[]` 与 `counts.checkins`（校验脚本同步还原 `checkins` 表）；Room v6 新增 `checkins` 表，登出/换号清理。
 - M9 悄悄话 `whispers`：`_id`(UUID), `coupleId`, `authorUid`, `recipientUid`(服务端按空间成员推导，不信客户端), `content`(≤300 字), `photoFileId`(≤1 张), `unlockAt`(毫秒，必须 > 创建时刻), `openedAt`, `createdAt`, `updatedAt`, `deleted`, `deletedAt`。**未拆封前服务端绝不下发正文/图片**（`GET /whispers` 对收件人未拆封条目只回 `locked=true, content="", photoFileId=""`，本地 Room 也不存）；`POST /whispers/open` 校验调用者是 recipient、`now >= unlockAt`、未删后才返回正文/图片并写 `openedAt`；写后不可编辑，仅作者可软删，且**必须在收件人未拆封前**（`openedAt` 为空；已拆阅后 `POST /whispers/delete` 返回 409 `WHISPER_OPENED`，作者卡显示「已拆阅，不能删除」且无删除按钮）。**删除留痕（v2.8）**：删除后记录不消失——`GET /whispers` 返回已删条目，本地 `observeWhispers()` 不过滤 `deleted`；作者侧保留原文/图片（`locked=false`）并显示「已删除」、无删除按钮；收件人侧只显示「发送了一条悄悄话」+「已删除」占位（服务端 `locked=true, content="", photoFileId=""`，即使删前已拆阅也要在刷新后清空本地正文/图片）；已删条目不可再拆/再删；悄悄话入口红心角标不计已删未拆条目；不做通知、不做离线草稿。
 
@@ -92,7 +94,8 @@
 - v4.0 真机验收已完成（2026-12-16 23:25）：两台已卸载旧 debug 包、装上同一发布签名的 `app-release.apk`（0.2.0）并登录。此后发版直接 `adb install -r app-release.apk`（同签名）可保留登录与数据；不要再用 debug 包覆盖发布签名的手机（签名不同装不上）。
 - 已知 polish（未改）：「我的」页顶部位置时右下悬浮信封会压住设置卡右侧「去开启」，点行左侧或滚动即可避开；后续调整悬浮按钮布局时一并处理。
 - v4.1（0.3.0，versionCode 3）：vivo、iQOO 均已覆盖安装（保留登录）并验收图片全屏查看与纪念日日历选择器（iQOO 19:33 复测通过）。后续发版继续 `adb install -r app-release.apk`。
-- v4.2（0.4.0，versionCode 4）：双机已覆盖安装并验收「空间」Tab 我们的星空（今日点亮、双星同框、统计、月历翻月、3/7 天里程碑动画、导出 schema 6 还原）。下一步 v4.3 纸片小人。
+- v4.2（0.4.0，versionCode 4）：双机已覆盖安装并验收「空间」Tab 我们的星空（今日点亮、双星同框、统计、月历翻月、3/7 天里程碑动画、导出 schema 6 还原）。
+- v4.3（0.5.0，versionCode 6）：纸片小人已接入星空（性别配色/身高缩放/牵手·拥抱·击掌·摸头），「我的」页可设形象；真机验收通过。
 
 ## 图片查看与日期选择（v4.1）
 

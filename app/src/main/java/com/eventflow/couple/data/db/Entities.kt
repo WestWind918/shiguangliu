@@ -115,7 +115,11 @@ data class AnniversaryEntity(
 data class MemberProfileEntity(
     @PrimaryKey val uid: String,
     val avatarFileId: String = "",
-    val backgroundFileId: String = ""
+    val backgroundFileId: String = "",
+    /** v4.3 纸片小人形象：'M' 男生 / 'F' 女生 / '' 中性默认 */
+    val gender: String = "",
+    /** v4.3 纸片小人身高（140..210cm；0 = 未设置，按 170cm 显示） */
+    val heightCm: Int = 0
 )
 
 /**

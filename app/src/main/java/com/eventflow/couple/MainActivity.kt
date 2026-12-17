@@ -213,6 +213,7 @@ private fun AppRoot(
                     onUploadAvatar = { crop -> vm.updateProfileImage(crop, avatar = true) },
                     onUploadBackground = { crop -> vm.updateProfileImage(crop, avatar = false) },
                     onSaveNickname = vm::updatePartnerNickname,
+                    onSaveFigure = vm::saveFigure,
                     onRefreshWhispers = vm::refreshWhispers,
                     onOpenWhisper = vm::openWhisper,
                     onDeleteWhisper = vm::deleteWhisper,

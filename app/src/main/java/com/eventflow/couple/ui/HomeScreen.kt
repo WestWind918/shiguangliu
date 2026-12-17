@@ -106,6 +106,7 @@ fun HomeScreen(
     onUploadAvatar: (Bitmap) -> Unit,
     onUploadBackground: (Bitmap) -> Unit,
     onSaveNickname: (String) -> Unit,
+    onSaveFigure: (String, Int) -> Unit,
     onRefreshWhispers: () -> Unit,
     onOpenWhisper: (String) -> Unit,
     onDeleteWhisper: (String) -> Unit,
@@ -332,6 +333,7 @@ fun HomeScreen(
                     )
                     2 -> SpaceScreen(
                         session = session,
+                        profiles = profiles,
                         partnerNickname = session.partnerNickname,
                         checkins = checkins,
                         state = spaceState,
@@ -349,6 +351,7 @@ fun HomeScreen(
                         onUploadAvatar = onUploadAvatar,
                         onUploadBackground = onUploadBackground,
                         onSaveNickname = onSaveNickname,
+                        onSaveFigure = onSaveFigure,
                         onPhotosNeeded = onPhotosNeeded,
                         onPhotoExpired = onPhotoExpired,
                         onRefreshWhispers = onRefreshWhispers,

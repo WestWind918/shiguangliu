@@ -87,8 +87,10 @@ class AppRepository(
     suspend fun updateProfile(
         partnerNickname: String? = null,
         avatarFileId: String? = null,
-        backgroundFileId: String? = null
-    ) = sync.updateProfile(partnerNickname, avatarFileId, backgroundFileId)
+        backgroundFileId: String? = null,
+        gender: String? = null,
+        heightCm: Int? = null
+    ) = sync.updateProfile(partnerNickname, avatarFileId, backgroundFileId, gender, heightCm)
 
     suspend fun refreshWhispers() = sync.refreshWhispers()
 

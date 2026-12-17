@@ -160,7 +160,7 @@ class StarSkyTest {
         for (i in 0 until StarSky.STAR_CAPACITY) {
             val slot = StarSky.starSlot(i)
             assertTrue("x out of band: ${slot.nx}", slot.nx in 0.07f..0.93f)
-            assertTrue("y out of band: ${slot.ny}", slot.ny in 0.21f..0.68f)
+            assertTrue("y out of band: ${slot.ny}", slot.ny in 0.17f..0.55f)
         }
     }
 

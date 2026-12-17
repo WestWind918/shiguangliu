@@ -24,7 +24,7 @@ const PHOTO_BODY_BYTES = 3 * 1024 * 1024;
 const PHOTO_MAX_BYTES = 2 * 1024 * 1024;
 // CloudBase COS_URL 签名实际固定 120 秒（maxAge 更大也会被平台钳制为 120s）
 const PHOTO_URL_MAX_AGE = 120;
-const EXPORT_SCHEMA_VERSION = 6;
+const EXPORT_SCHEMA_VERSION = 7;
 // 纪念日类型（M8）：在一起起始日 / 生日 / 约定倒计时 / 其他
 const ANNIVERSARY_KINDS = ['TOGETHER', 'BIRTHDAY', 'COUNTDOWN', 'OTHER'];
 const ANNIVERSARY_BIRTHDAY_FOR = ['SELF', 'PARTNER'];
@@ -364,6 +364,8 @@ async function handleBootstrap(user) {
       joinedAt: m.joinedAt,
       avatarFileId: m.avatarFileId || '',
       backgroundFileId: m.backgroundFileId || '',
+      gender: m.gender || '',
+      heightCm: m.heightCm || 0,
     })),
     // 只返回「我自己」给对方设置的称呼，不泄露对方怎么称呼我
     myPartnerNickname: membership.partnerNickname || '',
@@ -919,6 +921,21 @@ async function handleProfileUpdate(user, body) {
       throw new ApiError(400, 'INVALID_FIELD', `${field} 格式错误`);
     }
   }
+  // v4.3 纸片小人形象：gender = 'M'（男生）/ 'F'（女生）/ ''（中性默认）；heightCm = 0（用默认 170）或 140..210
+  if (Object.prototype.hasOwnProperty.call(body, 'gender')) {
+    const g = body.gender;
+    if (g !== 'M' && g !== 'F' && g !== '') {
+      throw new ApiError(400, 'INVALID_FIELD', 'gender 只能是 M、F 或空');
+    }
+    patch.gender = g;
+  }
+  if (Object.prototype.hasOwnProperty.call(body, 'heightCm')) {
+    const h = body.heightCm;
+    if (!Number.isInteger(h) || (h !== 0 && (h < 140 || h > 210))) {
+      throw new ApiError(400, 'INVALID_FIELD', '身高需在 140–210cm 之间');
+    }
+    patch.heightCm = h;
+  }
   if (Object.keys(patch).length === 0) {
     throw new ApiError(400, 'INVALID_FIELD', '没有要更新的资料');
   }
@@ -928,6 +945,8 @@ async function handleProfileUpdate(user, body) {
     avatarFileId: patch.avatarFileId !== undefined ? patch.avatarFileId : (membership.avatarFileId || ''),
     backgroundFileId: patch.backgroundFileId !== undefined ? patch.backgroundFileId : (membership.backgroundFileId || ''),
     partnerNickname: patch.partnerNickname !== undefined ? patch.partnerNickname : (membership.partnerNickname || ''),
+    gender: patch.gender !== undefined ? patch.gender : (membership.gender || ''),
+    heightCm: patch.heightCm !== undefined ? patch.heightCm : (membership.heightCm || 0),
   };
 }
 
@@ -1282,6 +1301,8 @@ async function handleExport(user) {
       joinedAt: m.joinedAt || 0,
       avatarFileId: m.avatarFileId || '',
       backgroundFileId: m.backgroundFileId || '',
+      gender: m.gender || '',
+      heightCm: m.heightCm || 0,
     })),
     records: recordItems,
     anniversaries: anniversaryItems,
