@@ -13,6 +13,7 @@ import com.eventflow.couple.data.toUserMessage
 import com.eventflow.couple.data.db.AnniversaryEntity
 import com.eventflow.couple.data.db.AnniversaryKind
 import com.eventflow.couple.data.db.BirthdayFor
+import com.eventflow.couple.data.db.CheckinEntity
 import com.eventflow.couple.data.db.MemberProfileEntity
 import com.eventflow.couple.data.db.RecordEntity
 import com.eventflow.couple.data.db.RecordSyncState
@@ -116,6 +117,12 @@ data class ProfileUiState(
     val error: String? = null
 )
 
+/** 「我们的星空」页状态（v4.2）。 */
+data class SpaceUiState(
+    val lighting: Boolean = false,
+    val error: String? = null
+)
+
 /** 悄悄话写信表单状态（M9）。 */
 data class WhisperUiState(
     val draft: String = "",
@@ -151,6 +158,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val whispers: StateFlow<List<WhisperEntity>> = repo.whispers
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
+    val checkins: StateFlow<List<CheckinEntity>> = repo.checkins
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
     private val _login = MutableStateFlow(LoginUiState())
     val login: StateFlow<LoginUiState> = _login.asStateFlow()
 
@@ -176,6 +186,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _whisper = MutableStateFlow(WhisperUiState())
     val whisper: StateFlow<WhisperUiState> = _whisper.asStateFlow()
 
+    private val _space = MutableStateFlow(SpaceUiState())
+    val space: StateFlow<SpaceUiState> = _space.asStateFlow()
+
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val events: SharedFlow<String> = _events.asSharedFlow()
 
@@ -198,6 +211,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _anniversary.value = AnniversaryUiState()
                     _profile.value = ProfileUiState()
                     _whisper.value = WhisperUiState()
+                    _space.value = SpaceUiState()
                     photoRefreshAt.clear()
                 } else if (state is SessionState.LoggedIn && _photoUrls.value.isEmpty()) {
                     // 冷启动预填上次的签名链接：Coil 按 fileId 命中磁盘缓存即可秒显；
@@ -1073,6 +1087,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _events.tryEmit("已删除悄悄话")
             } catch (e: Throwable) {
                 _whisper.value = _whisper.value.copy(deletingId = null)
+                _events.tryEmit(e.toUserMessage())
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // v4.2 我们的星空：每日点亮
+    // ---------------------------------------------------------------------
+
+    /** 切到「空间」页时静默刷新点亮记录（失败不弹错，401 由 ApiClient 处理）。 */
+    fun refreshSpace() {
+        viewModelScope.launch {
+            try {
+                repo.refreshCheckins()
+            } catch (_: Throwable) {
+                // 不打断界面，下次刷新/轮询会再试
+            }
+        }
+    }
+
+    /** 点亮今天自己的那颗星（每人每天一次；已点亮则不重复请求）。 */
+    fun lightToday() {
+        if (_space.value.lighting) return
+        val session = (sessionState.value as? SessionState.LoggedIn)?.session ?: return
+        val today = LocalDate.now().toString()
+        if (checkins.value.any { it.uid == session.uid && it.date == today }) return
+        viewModelScope.launch {
+            _space.value = _space.value.copy(lighting = true, error = null)
+            try {
+                repo.checkIn(today)
+                _space.value = _space.value.copy(lighting = false, error = null)
+            } catch (e: Throwable) {
+                _space.value = _space.value.copy(lighting = false, error = e.toUserMessage())
                 _events.tryEmit(e.toUserMessage())
             }
         }

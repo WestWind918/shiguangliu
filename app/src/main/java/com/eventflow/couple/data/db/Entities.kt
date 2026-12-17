@@ -119,6 +119,20 @@ data class MemberProfileEntity(
 )
 
 /**
+ * 每日点亮记录（v4.2「我们的星空」）：每人每天最多一条（id = uid + "_" + date + "_" + coupleId? 直接用服务端 _id）；
+ * 同一天两人都有记录 = 同框（双星）。
+ */
+@Entity(tableName = "checkins")
+data class CheckinEntity(
+    @PrimaryKey val id: String,
+    val coupleId: String,
+    val uid: String,
+    /** 本地日期 YYYY-MM-DD（客户端本地时区） */
+    val date: String,
+    val createdAt: Long
+)
+
+/**
  * 悄悄话（M9）：收件人未拆封时 locked=true 且 content 为空（服务端不下发正文/图片）；
  * openedAt 非空表示收件人已拆封（opened=true）。
  */

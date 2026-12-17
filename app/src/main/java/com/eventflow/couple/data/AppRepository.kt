@@ -2,6 +2,7 @@ package com.eventflow.couple.data
 
 import com.eventflow.couple.data.db.AnniversaryEntity
 import com.eventflow.couple.data.db.AppDatabase
+import com.eventflow.couple.data.db.CheckinEntity
 import com.eventflow.couple.data.db.MemberProfileEntity
 import com.eventflow.couple.data.db.RecordEntity
 import com.eventflow.couple.data.db.SessionEntity
@@ -30,6 +31,7 @@ class AppRepository(
     val anniversaries: Flow<List<AnniversaryEntity>> = dao.observeAnniversaries()
     val memberProfiles: Flow<List<MemberProfileEntity>> = dao.observeMemberProfiles()
     val whispers: Flow<List<WhisperEntity>> = dao.observeWhispers()
+    val checkins: Flow<List<CheckinEntity>> = dao.observeCheckins()
 
     suspend fun sendEmailCode(email: String): String = auth.sendEmailCode(email)
 
@@ -96,4 +98,12 @@ class AppRepository(
     suspend fun openWhisper(id: String): WhisperEntity = sync.openWhisper(id)
 
     suspend fun deleteWhisper(id: String) = sync.deleteWhisper(id)
+
+    // ---------------------------------------------------------------------
+    // v4.2 我们的星空：每日点亮
+    // ---------------------------------------------------------------------
+
+    suspend fun refreshCheckins() = sync.refreshCheckins()
+
+    suspend fun checkIn(date: String): CheckinEntity = sync.checkIn(date)
 }

@@ -13,9 +13,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         RecordEntity::class,
         AnniversaryEntity::class,
         MemberProfileEntity::class,
-        WhisperEntity::class
+        WhisperEntity::class,
+        CheckinEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -103,9 +104,27 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** v6（v4.2）：新增「我们的星空」每日点亮记录表 checkins。 */
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `checkins` (
+                        `id` TEXT NOT NULL,
+                        `coupleId` TEXT NOT NULL,
+                        `uid` TEXT NOT NULL,
+                        `date` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun build(context: Context): AppDatabase =
             Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, "eventflow.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .build()
     }
 }

@@ -24,7 +24,7 @@ const PHOTO_BODY_BYTES = 3 * 1024 * 1024;
 const PHOTO_MAX_BYTES = 2 * 1024 * 1024;
 // CloudBase COS_URL 签名实际固定 120 秒（maxAge 更大也会被平台钳制为 120s）
 const PHOTO_URL_MAX_AGE = 120;
-const EXPORT_SCHEMA_VERSION = 5;
+const EXPORT_SCHEMA_VERSION = 6;
 // 纪念日类型（M8）：在一起起始日 / 生日 / 约定倒计时 / 其他
 const ANNIVERSARY_KINDS = ['TOGETHER', 'BIRTHDAY', 'COUNTDOWN', 'OTHER'];
 const ANNIVERSARY_BIRTHDAY_FOR = ['SELF', 'PARTNER'];
@@ -1119,6 +1119,63 @@ async function handleWhisperDelete(user, body) {
   return { id, deleted: true, deletedAt: now };
 }
 
+// ---------------------------------------------------------------------------
+// v4.2：我们的星空 —— 每日点亮（checkins）
+// ---------------------------------------------------------------------------
+
+/** 北京时间的 YYYY-MM-DD（签到只接受今天，允许 ±1 天容忍跨零点/时区误差）。 */
+function shanghaiDateString(ms) {
+  const d = new Date((ms || Date.now()) + 8 * 60 * 60 * 1000);
+  return d.toISOString().slice(0, 10);
+}
+
+function checkinId(uid, date) {
+  return `${uid}_${date}`;
+}
+
+function checkinItem(doc) {
+  return {
+    id: doc._id,
+    uid: doc.uid,
+    date: doc.date || '',
+    createdAt: doc.createdAt || 0,
+  };
+}
+
+async function handleCheckinCreate(user, body) {
+  const membership = await requireMembership(user.uid);
+  const date = requireDate(body.date, 'date');
+  const today = shanghaiDateString();
+  const serverMs = Date.parse(`${today}T00:00:00Z`);
+  const targetMs = Date.parse(`${date}T00:00:00Z`);
+  if (Math.abs(targetMs - serverMs) > 24 * 60 * 60 * 1000) {
+    throw new ApiError(400, 'CHECKIN_DATE_OUT_OF_RANGE', '只能点亮今天的星星');
+  }
+  const id = checkinId(user.uid, date);
+  const existing = await getDocById('checkins', id);
+  if (existing) {
+    if (existing.coupleId !== membership.coupleId || existing.uid !== user.uid) {
+      throw new ApiError(409, 'CHECKIN_CONFLICT', '签到记录冲突');
+    }
+    return { checkin: checkinItem(existing), alreadyChecked: true };
+  }
+  const now = Date.now();
+  const doc = {
+    coupleId: membership.coupleId,
+    uid: user.uid,
+    date,
+    createdAt: now,
+  };
+  await db.collection('checkins').doc(id).set(doc);
+  return { checkin: checkinItem(Object.assign({ _id: id }, doc)), alreadyChecked: false };
+}
+
+async function handleCheckinsGet(user) {
+  const membership = await requireMembership(user.uid);
+  const docs = await fetchAllDocs('checkins', { coupleId: membership.coupleId }, 'date', 'asc');
+  return { checkins: docs.map(checkinItem) };
+}
+
 /** 分页取全量文档（单次查询上限 100，避免导出被截断）。 */
 async function fetchAllDocs(collection, condition, orderField, orderDir) {
   const all = [];
@@ -1143,12 +1200,13 @@ async function handleExport(user) {
   const membership = await requireMembership(user.uid);
   const coupleId = membership.coupleId;
   const couple = await getDocById('couples', coupleId);
-  const [members, records, anniversaries, photos, whispers] = await Promise.all([
+  const [members, records, anniversaries, photos, whispers, checkins] = await Promise.all([
     fetchAllDocs('members', { coupleId }, 'joinedAt', 'asc'),
     fetchAllDocs('records', { coupleId }, 'createdAt', 'asc'),
     fetchAllDocs('anniversaries', { coupleId }, 'date', 'asc'),
     fetchAllDocs('photos', { coupleId }, 'createdAt', 'asc'),
     fetchAllDocs('whispers', { coupleId }, 'createdAt', 'asc'),
+    fetchAllDocs('checkins', { coupleId }, 'date', 'asc'),
   ]);
   const now = Date.now();
   const recordItems = records.map((r) => ({
@@ -1210,6 +1268,7 @@ async function handleExport(user) {
       photoFileId: revealed ? (w.photoFileId || '') : '',
     };
   });
+  const checkinItems = checkins.map((c) => checkinItem(c));
   return {
     schemaVersion: EXPORT_SCHEMA_VERSION,
     app: { name: '时光流', packageName: 'com.eventflow.couple' },
@@ -1228,6 +1287,7 @@ async function handleExport(user) {
     anniversaries: anniversaryItems,
     photos: photoItems,
     whispers: whisperItems,
+    checkins: checkinItems,
     counts: {
       members: members.length,
       records: recordItems.length,
@@ -1239,6 +1299,7 @@ async function handleExport(user) {
       photos: photoItems.length,
       whispers: whisperItems.length,
       whispersLocked: whisperItems.filter((w) => w.locked).length,
+      checkins: checkinItems.length,
     },
   };
 }
@@ -1265,6 +1326,8 @@ const ROUTES = [
   { method: 'POST', path: '/whispers', handler: ({ user, body }) => handleWhisperCreate(user, body) },
   { method: 'POST', path: '/whispers/open', handler: ({ user, body }) => handleWhisperOpen(user, body) },
   { method: 'POST', path: '/whispers/delete', handler: ({ user, body }) => handleWhisperDelete(user, body) },
+  { method: 'GET', path: '/checkins', handler: ({ user }) => handleCheckinsGet(user) },
+  { method: 'POST', path: '/checkins', handler: ({ user, body }) => handleCheckinCreate(user, body) },
   { method: 'GET', path: '/export', handler: ({ user }) => handleExport(user) },
 ];
 

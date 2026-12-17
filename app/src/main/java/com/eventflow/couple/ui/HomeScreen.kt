@@ -51,6 +51,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.eventflow.couple.R
 import com.eventflow.couple.data.db.AnniversaryEntity
+import com.eventflow.couple.data.db.CheckinEntity
 import com.eventflow.couple.data.db.MemberProfileEntity
 import com.eventflow.couple.data.db.RecordEntity
 import com.eventflow.couple.data.db.SessionEntity
@@ -72,10 +73,12 @@ fun HomeScreen(
     anniversaries: List<AnniversaryEntity>,
     profiles: List<MemberProfileEntity>,
     whispers: List<WhisperEntity>,
+    checkins: List<CheckinEntity>,
     timeline: TimelineUiState,
     anniversaryState: AnniversaryUiState,
     profileState: ProfileUiState,
     whisperState: WhisperUiState,
+    spaceState: SpaceUiState,
     photoUrls: Map<String, String>,
     events: SharedFlow<String>,
     requestedPage: Int?,
@@ -114,6 +117,8 @@ fun HomeScreen(
     onWhisperRemovePhoto: () -> Unit,
     onSubmitWhisper: () -> Unit,
     onResetWhisperForm: () -> Unit,
+    onLightToday: () -> Unit,
+    onRefreshSpace: () -> Unit,
     onEditRecord: (RecordEntity) -> Unit,
     onUpdateEditDraft: (String) -> Unit,
     onUpdateEditMood: (String) -> Unit,
@@ -123,7 +128,7 @@ fun HomeScreen(
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    val pagerState = rememberPagerState(initialPage = 0, pageCount = { 3 })
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { 4 })
     val pendingCount = remember(records) {
         records.count { it.syncState != com.eventflow.couple.data.db.RecordSyncState.SYNCED }
     }
@@ -147,9 +152,12 @@ fun HomeScreen(
         }
     }
 
-    // 切到「我的」页时静默刷新悄悄话，让信封角标与「已删除」留痕保持最新
+    // 切到「空间」页时静默刷新点亮记录；切到「我的」页时刷新悄悄话（角标与留痕保持最新）
     LaunchedEffect(pagerState.currentPage) {
-        if (pagerState.currentPage == 2) onRefreshWhispers()
+        when (pagerState.currentPage) {
+            2 -> onRefreshSpace()
+            3 -> onRefreshWhispers()
+        }
     }
 
     LaunchedEffect(events) {
@@ -162,7 +170,7 @@ fun HomeScreen(
     // 通知点击 / 小组件等外部入口请求切页
     LaunchedEffect(requestedPage) {
         val target = requestedPage ?: return@LaunchedEffect
-        if (target in 0..2) pagerState.animateScrollToPage(target)
+        if (target in 0..3) pagerState.animateScrollToPage(target)
         onPageRequestConsumed()
     }
 
@@ -254,10 +262,17 @@ fun HomeScreen(
                 )
                 HomeTabItem(
                     selected = pagerState.currentPage == 2,
+                    iconRes = R.drawable.ic_tab_space,
+                    label = "空间",
+                    colors = colors,
+                    onClick = { scope.launch { pagerState.animateScrollToPage(2) } }
+                )
+                HomeTabItem(
+                    selected = pagerState.currentPage == 3,
                     iconRes = R.drawable.ic_tab_profile,
                     label = "我的",
                     colors = colors,
-                    onClick = { scope.launch { pagerState.animateScrollToPage(2) } }
+                    onClick = { scope.launch { pagerState.animateScrollToPage(3) } }
                 )
             }
             }
@@ -315,7 +330,15 @@ fun HomeScreen(
                         onOpenForm = onOpenAnniversaryForm,
                         onCloseForm = onCloseAnniversaryForm
                     )
-                    2 -> ProfileScreen(
+                    2 -> SpaceScreen(
+                        session = session,
+                        partnerNickname = session.partnerNickname,
+                        checkins = checkins,
+                        state = spaceState,
+                        onLightToday = onLightToday,
+                        onRefresh = onRefresh
+                    )
+                    3 -> ProfileScreen(
                         session = session,
                         profiles = profiles,
                         whispers = whispers,

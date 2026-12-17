@@ -92,4 +92,17 @@ interface AppDao {
 
     @Query("UPDATE whispers SET deleted = 1, deletedAt = :now, updatedAt = :now WHERE id = :id")
     suspend fun markWhisperDeleted(id: String, now: Long)
+
+    // v4.2「我们的星空」每日点亮
+    @Query("SELECT * FROM checkins ORDER BY date ASC")
+    fun observeCheckins(): Flow<List<CheckinEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCheckins(items: List<CheckinEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCheckin(item: CheckinEntity)
+
+    @Query("DELETE FROM checkins")
+    suspend fun clearCheckins()
 }

@@ -163,8 +163,10 @@ private fun AppRoot(
                 val anniversary by vm.anniversary.collectAsStateWithLifecycle()
                 val profiles by vm.memberProfiles.collectAsStateWithLifecycle()
                 val whispers by vm.whispers.collectAsStateWithLifecycle()
+                val checkins by vm.checkins.collectAsStateWithLifecycle()
                 val profileState by vm.profile.collectAsStateWithLifecycle()
                 val whisperState by vm.whisper.collectAsStateWithLifecycle()
+                val spaceState by vm.space.collectAsStateWithLifecycle()
                 val photoUrls by vm.photoUrls.collectAsStateWithLifecycle()
                 HomeScreen(
                     session = session,
@@ -172,10 +174,12 @@ private fun AppRoot(
                     anniversaries = anniversaries,
                     profiles = profiles,
                     whispers = whispers,
+                    checkins = checkins,
                     timeline = timeline,
                     anniversaryState = anniversary,
                     profileState = profileState,
                     whisperState = whisperState,
+                    spaceState = spaceState,
                     photoUrls = photoUrls,
                     events = vm.events,
                     requestedPage = requestedPage,
@@ -219,7 +223,9 @@ private fun AppRoot(
                     onWhisperPickPhoto = vm::attachWhisperPhoto,
                     onWhisperRemovePhoto = vm::removeWhisperPhoto,
                     onSubmitWhisper = vm::submitWhisper,
-                    onResetWhisperForm = vm::resetWhisperForm
+                    onResetWhisperForm = vm::resetWhisperForm,
+                    onLightToday = vm::lightToday,
+                    onRefreshSpace = vm::refreshSpace
                 )
             }
         }

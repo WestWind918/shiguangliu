@@ -65,6 +65,19 @@ object UiPrefs {
         }
     }
 
+    /**
+     * 同框里程碑庆祝每个「日期 + 档位」只播一次：首次调用返回 true 并记为已看，之后返回 false。
+     * 用设备本地偏好记录，换设备重播一次无伤大雅。
+     */
+    fun markStarMilestoneSeen(context: Context, date: String, days: Int): Boolean {
+        val key = "star_milestone_seen"
+        val value = "$date:$days"
+        val prefs = prefs(context)
+        if (prefs.getString(key, "") == value) return false
+        prefs.edit().putString(key, value).apply()
+        return true
+    }
+
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 }

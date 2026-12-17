@@ -8,6 +8,7 @@ import com.eventflow.couple.data.AuthManager
 import com.eventflow.couple.data.db.AnniversaryEntity
 import com.eventflow.couple.data.db.AnniversaryKind
 import com.eventflow.couple.data.db.BirthdayFor
+import com.eventflow.couple.data.db.CheckinEntity
 import com.eventflow.couple.data.db.AppDatabase
 import com.eventflow.couple.data.db.MemberProfileEntity
 import com.eventflow.couple.data.db.RecordEntity
@@ -142,6 +143,12 @@ class SyncManager(
                 // 悄悄话刷新失败不阻断主流程；401 仍需上抛触发登录态处理
                 if (e is ApiException && e.httpStatus == 401) throw e
             }
+            try {
+                refreshCheckins()
+            } catch (e: Throwable) {
+                // 星空点亮记录刷新失败同样不阻断；401 上抛
+                if (e is ApiException && e.httpStatus == 401) throw e
+            }
         }
         return needCouple
     }
@@ -203,6 +210,42 @@ class SyncManager(
         dao.markWhisperDeleted(id, System.currentTimeMillis())
     }
 
+    // ---------------------------------------------------------------------
+    // v4.2 我们的星空：每日点亮（checkins）
+    // ---------------------------------------------------------------------
+
+    /** 拉取本空间全部点亮记录并整体替换本地缓存（一年最多 730 条，直接全量）。 */
+    suspend fun refreshCheckins() {
+        val session = dao.getSession() ?: return
+        val coupleId = session.coupleId ?: return
+        val data = api.get("/checkins")
+        val array = data.optJSONArray("checkins") ?: return
+        val items = buildList {
+            for (i in 0 until array.length()) {
+                val item = array.optJSONObject(i) ?: continue
+                val entity = item.toCheckinEntity(coupleId) ?: continue
+                if (entity.coupleId == coupleId) add(entity)
+            }
+        }
+        db.withTransaction {
+            dao.clearCheckins()
+            if (items.isNotEmpty()) dao.upsertCheckins(items)
+        }
+    }
+
+    /** 点亮今天自己的那颗星（服务端按 uid+date 幂等；重复点返回已有记录）。 */
+    suspend fun checkIn(date: String): CheckinEntity {
+        val session = dao.getSession()
+            ?: throw ApiException(401, "UNAUTHENTICATED", "请先登录")
+        val coupleId = session.coupleId
+            ?: throw ApiException(403, "NO_COUPLE", "还没有加入情侣空间")
+        val data = api.post("/checkins", JSONObject().put("date", date))
+        val entity = data.optJSONObject("checkin")?.toCheckinEntity(coupleId)
+            ?: throw IllegalStateException("服务端返回数据异常")
+        dao.upsertCheckin(entity)
+        return entity
+    }
+
     /**
      * M9：更新自己的资料（头像 / 名片背景 / 对 TA 的称呼）。
      * 传 null 表示不改该字段；传空串表示清除（如取消头像、清空称呼回退成「TA」）。
@@ -262,6 +305,11 @@ class SyncManager(
         if (session?.coupleId != null) {
             refreshTimeline()
             refreshAnniversaries()
+            try {
+                refreshCheckins()
+            } catch (e: Throwable) {
+                if (e is ApiException && e.httpStatus == 401) throw e
+            }
         }
     }
 
@@ -519,6 +567,20 @@ private fun JSONObject.toAnniversaryEntity(): AnniversaryEntity = AnniversaryEnt
     deleted = optBoolean("deleted", false),
     deletedAt = if (isNull("deletedAt")) null else optLong("deletedAt", 0L)
 )
+
+private fun JSONObject.toCheckinEntity(coupleId: String): CheckinEntity? {
+    val id = str("_id").ifEmpty { str("id") }
+    val uid = str("uid")
+    val date = str("date")
+    if (id.isEmpty() || uid.isEmpty() || date.isEmpty()) return null
+    return CheckinEntity(
+        id = id,
+        coupleId = coupleId,
+        uid = uid,
+        date = date,
+        createdAt = optLong("createdAt", 0L)
+    )
+}
 
 private fun JSONObject.toWhisperEntity(coupleId: String): WhisperEntity? {
     val id = str("_id").ifEmpty { str("id") }

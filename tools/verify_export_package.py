@@ -5,7 +5,7 @@
   python tools/verify_export_package.py <export.zip> [--restore-dir DIR]
 
 校验内容：
-  1. manifest.json / data.json 的 schemaVersion 一致且为 5，app/packageName 正确；
+  1. manifest.json / data.json 的 schemaVersion 一致且为 6，app/packageName 正确；
   2. manifest.files 覆盖且仅覆盖压缩包内除 manifest.json 外的全部文件，字节数与 SHA-256 全部一致；
   3. counts 与 data.json 实际数组长度、软删除数量一致；
   4. id 唯一、成员引用（authorUid/ownerUid/exportedByUid）都在 members 中，
@@ -14,12 +14,13 @@
   6. M9 悄悄话：id 唯一、双方为成员、unlockAt 晚于写入时间；locked=true 的条目必须
      不带正文与图片（导出时未拆封的只留占位）；未 locked 的图片必须能在 photos 找到；
   7. 生日（BIRTHDAY）必须带 birthdayFor=SELF/PARTNER；非生日该字段为空；
-  8. 已删除悄悄话留痕：导出者自己写的可保留正文/图片（locked=false），
-     对方写的已删除条目即使曾拆阅也只留 locked=true 空占位。
+  8. 已删除悄悄话留痕：导出者自己写的（含已删）可保留正文/图片（locked=false），
+     对方写的已删除条目即使曾拆阅也只留 locked=true 空占位；
+  9. v4.2 星空点亮 checkins：id 唯一、uid 属于成员、date 为合法 YYYY-MM-DD。
 
 --restore-dir DIR 会在另一台设备（电脑）上完整还原：
   写出 data.json、manifest.json、photos/ 原图，并生成 restored.sqlite
-  （表：couple, members, records, anniversaries, photos, whispers）。
+  （表：couple, members, records, anniversaries, photos, whispers, checkins）。
 """
 import argparse
 import hashlib
@@ -30,7 +31,7 @@ import sqlite3
 import sys
 import zipfile
 
-EXPECTED_SCHEMA = 5
+EXPECTED_SCHEMA = 6
 ANNIVERSARY_KINDS = {"TOGETHER", "BIRTHDAY", "COUNTDOWN", "OTHER"}
 PHOTO_KINDS_HINT = ("image/jpeg", "image/png", "image/webp")
 EXPECTED_APP = "时光流"
@@ -109,6 +110,7 @@ def verify(zf: zipfile.ZipFile):
     anniversaries = data.get("anniversaries") or []
     photos = data.get("photos") or []
     whispers = data.get("whispers") or []
+    checkins = data.get("checkins") or []
 
     def expect_count(key, actual):
         if counts.get(key) != actual:
@@ -124,6 +126,7 @@ def verify(zf: zipfile.ZipFile):
     expect_count("photos", len(photos))
     expect_count("whispers", len(whispers))
     expect_count("whispersLocked", sum(1 for w in whispers if w.get("locked")))
+    expect_count("checkins", len(checkins))
 
     photo_by_file = {}
     photo_by_id = {}
@@ -201,6 +204,18 @@ def verify(zf: zipfile.ZipFile):
             if fid and fid not in photo_by_file:
                 fail(f"悄悄话 {wid} 引用了不存在的照片 {fid}")
 
+    checkin_ids = set()
+    for c in checkins:
+        cid = c.get("id")
+        if not cid or cid in checkin_ids:
+            fail(f"点亮记录 id 缺失或重复：{cid}")
+        checkin_ids.add(cid)
+        if c.get("uid") not in member_uids:
+            fail(f"点亮记录 {cid} 的 uid 不在成员中")
+        cdate = c.get("date") or ""
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", cdate):
+            fail(f"点亮记录 {cid} 的 date 不合法：{cdate}")
+
     anniv_ids = set()
     for a in anniversaries:
         aid = a.get("id")
@@ -272,6 +287,9 @@ def restore(zf: zipfile.ZipFile, data, manifest, dest):
             created_at INTEGER, updated_at INTEGER, deleted INTEGER, deleted_at INTEGER,
             locked INTEGER
         );
+        CREATE TABLE checkins (
+            id TEXT PRIMARY KEY, uid TEXT, date TEXT, created_at INTEGER
+        );
         """
     )
     c = data["couple"]
@@ -313,6 +331,11 @@ def restore(zf: zipfile.ZipFile, data, manifest, dest):
                 1 if w.get("locked") else 0,
             ),
         )
+    for c in data.get("checkins", []):
+        cur.execute(
+            "INSERT INTO checkins VALUES (?,?,?,?)",
+            (c["id"], c.get("uid", ""), c.get("date", ""), c.get("createdAt")),
+        )
     for p in data["photos"]:
         ext = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}.get(str(p.get("contentType", "")).lower(), "bin")
         safe_id = re.sub(r"[^A-Za-z0-9._-]", "_", str(p["id"]))
@@ -339,14 +362,14 @@ def main():
         print(f"     schemaVersion={manifest['schemaVersion']} exportedAt={exported_at}")
         print(f"     成员 {counts['members']} · 记录 {counts['records']}（有效 {counts['recordsActive']} / 软删 {counts['recordsDeleted']}）")
         print(f"     纪念日 {counts['anniversaries']}（有效 {counts['anniversariesActive']} / 软删 {counts['anniversariesDeleted']}）· 照片 {counts['photos']}")
-        print(f"     悄悄话 {counts['whispers']}（未拆封占位 {counts['whispersLocked']}）")
+        print(f"     悄悄话 {counts['whispers']}（未拆封占位 {counts['whispersLocked']}）· 星空点亮 {counts.get('checkins', 0)}")
         if args.restore_dir:
             db_path = restore(zf, data, manifest, args.restore_dir)
             con = sqlite3.connect(db_path)
             cur = con.cursor()
             tables = {
                 t: cur.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
-                for t in ("couple", "members", "records", "anniversaries", "photos", "whispers")
+                for t in ("couple", "members", "records", "anniversaries", "photos", "whispers", "checkins")
             }
             missing = []
             for row in cur.execute("SELECT package_path FROM photos"):
