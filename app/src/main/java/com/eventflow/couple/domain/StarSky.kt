@@ -26,11 +26,46 @@ data class StarSummary(
     val todayBoth: Boolean get() = todayMine && todayPartner
 }
 
+/** 夜空里一个固定星位（归一化坐标，0..1）。 */
+data class StarSlot(val nx: Float, val ny: Float)
+
 /**
  * 「我们的星空」纯逻辑（v4.2）：每天每人点一颗星（checkin），同一天两人都点就是同框。
- * 所有统计、月历排布都放这里，方便单测覆盖跨月/闰年/断签。
+ * 所有统计、月历排布、星星站位都放这里，方便单测覆盖跨月/闰年/断签。
  */
 object StarSky {
+
+    /**
+     * 夜空能容纳的「日子星」上限（v4.2.1）。
+     * 每个点亮过的日子按先后顺序占一个固定星位：新日子只会落到空位上，已有的星永远不动、不重排；
+     * 超出上限的旧日子在界面上退化成极暗的远星，统计也不丢。
+     */
+    const val STAR_CAPACITY = 600
+
+    /** 星位带占夜空高度的上 ~64%，下方留空给 v4.3 的纸片小人站位。 */
+    private const val BAND_X0 = 0.07f
+    private const val BAND_X1 = 0.93f
+    private const val BAND_Y0 = 0.21f
+    private const val BAND_Y1 = 0.68f
+
+    /**
+     * 第 [index] 个日子的星位（v4.2.1）：R2 低差异序列（黄金比例二维版）铺满星位带。
+     * 好处：任意前缀数量都均匀散开、不会挤成一团；位置只跟序号有关，不需要碰撞检测也不重排。
+     */
+    fun starSlot(index: Int): StarSlot {
+        val i = index.coerceAtLeast(0)
+        val u = frac(0.62f + i * 0.7548777f)
+        val v = frac(0.30f + i * 0.5698403f)
+        // 小幅抖动打散规则的准晶格感（仍在星位带内，不会互相压住）
+        val jx = (frac(0.11f + i * 0.5698403f) - 0.5f) * 0.034f
+        val jy = (frac(0.73f + i * 0.7548777f) - 0.5f) * 0.030f
+        return StarSlot(
+            nx = (BAND_X0 + (BAND_X1 - BAND_X0) * u + jx).coerceIn(BAND_X0, BAND_X1),
+            ny = (BAND_Y0 + (BAND_Y1 - BAND_Y0) * v + jy).coerceIn(BAND_Y0, BAND_Y1)
+        )
+    }
+
+    private fun frac(x: Float): Float = x - kotlin.math.floor(x)
 
     /** 同框里程碑：3 天流星 / 7 天爱心星座 / 30 天纸片横幅 / 100 天百日横幅 / 365 天四季星空 */
     val MILESTONES = listOf(3, 7, 30, 100, 365)

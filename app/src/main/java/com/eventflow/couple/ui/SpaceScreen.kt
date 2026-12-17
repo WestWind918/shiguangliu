@@ -46,6 +46,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -81,17 +82,17 @@ private val DECOR_STARS: List<SkyDot> = run {
     List(34) {
         SkyDot(
             nx = 0.04f + rnd.nextFloat() * 0.92f,
-            ny = 0.04f + rnd.nextFloat() * 0.56f,
-            radiusDp = 0.7f + rnd.nextFloat() * 1.0f,
-            alpha = 0.12f + rnd.nextFloat() * 0.28f
+            ny = 0.12f + rnd.nextFloat() * 0.58f,
+            radiusDp = 0.6f + rnd.nextFloat() * 0.9f,
+            alpha = 0.10f + rnd.nextFloat() * 0.22f
         )
     }
 }
 
 /**
- * 「空间」页 = 我们的星空（v4.2）：
- * 每天点一下「点亮今晚的星」= 想你 + 签到；同一天两人都点亮 = 同框（双星挨在一起）。
- * 星空累积全部星星、下方月历按天显示 0/1/2 颗星、同框里程碑播一次纸片动画。
+ * 「空间」页 = 我们的星空（v4.2.1）：
+ * 上半屏是一整片顶到状态栏的大夜空（下方留空给 v4.3 的纸片小人站位）；
+ * 每天点一下「点亮今晚的星」= 想你；一个人点亮 = 一颗暗淡的星，两人同一天点亮 = 两颗靠在一起的亮星。
  */
 @Composable
 fun SpaceScreen(
@@ -116,10 +117,12 @@ fun SpaceScreen(
     val dayMap = remember(checkins, partnerUid, myUid) {
         StarSky.dayMap(checkins, myUid, partnerUid)
     }
+    val litDates = remember(dayMap) { dayMap.keys.sorted() }
     val partnerLabel = partnerNickname.ifBlank { "TA" }
     var month by remember { mutableStateOf(YearMonth.from(today)) }
     val context = LocalContext.current
     var celebrateDays by remember { mutableStateOf<Int?>(null) }
+    val skyHeight = (LocalConfiguration.current.screenHeightDp * 0.64f).dp
 
     // 同框里程碑：当天双方都点亮后检查是否刚好达成；每个档位当天只播一次
     LaunchedEffect(summary.todayBoth, summary.togetherDays, today) {
@@ -130,84 +133,74 @@ fun SpaceScreen(
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        Surface(color = MaterialTheme.colorScheme.background) {
-            Row(
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item(key = "sky") {
+            NightSkyHero(
+                today = today,
+                litDates = litDates,
+                dayMap = dayMap,
+                summary = summary,
+                partnerLabel = partnerLabel,
+                lighting = state.lighting,
+                celebrateDays = celebrateDays,
+                onCelebrationFinished = { celebrateDays = null },
+                onRefresh = onRefresh,
+                onLightToday = onLightToday,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column {
-                    Text(
-                        text = "我们的星空",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Text(
-                        text = "每晚点一颗星，两颗星相遇就是同框",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                TextButton(onClick = onRefresh) { Text("刷新") }
-            }
+                    .height(skyHeight)
+            )
         }
-
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            item(key = "sky") {
-                NightSkyCard(
-                    today = today,
-                    dayMap = dayMap,
-                    summary = summary,
-                    partnerLabel = partnerLabel,
-                    lighting = state.lighting,
-                    celebrateDays = celebrateDays,
-                    onCelebrationFinished = { celebrateDays = null },
-                    onLightToday = onLightToday
-                )
-            }
-            item(key = "stats") {
-                StatsCard(summary = summary, partnerLabel = partnerLabel)
-            }
-            item(key = "calendar") {
-                MonthCalendarCard(
-                    month = month,
-                    dayMap = dayMap,
-                    today = today,
-                    onPrev = { month = month.minusMonths(1) },
-                    onNext = { month = month.plusMonths(1) },
-                    canGoNext = month < YearMonth.from(today)
-                )
-            }
-            item(key = "footnote") {
-                Text(
-                    text = "同框 = 同一天两个人都点亮了星星。今天没人来也没关系：星星只增不减，断签不清零。",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 4.dp)
-                )
-            }
+        item(key = "stats") {
+            StatsCard(
+                summary = summary,
+                partnerLabel = partnerLabel,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+            )
+        }
+        item(key = "calendar") {
+            MonthCalendarCard(
+                month = month,
+                dayMap = dayMap,
+                today = today,
+                onPrev = { month = month.minusMonths(1) },
+                onNext = { month = month.plusMonths(1) },
+                canGoNext = month < YearMonth.from(today),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+            )
+        }
+        item(key = "footnote") {
+            Text(
+                text = "同框 = 同一天两个人都点亮了。一个人来星会暗一点，两个人都来才会一起亮；今天没人来也没关系，星星只增不减。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 20.dp)
+            )
         }
     }
 }
 
 @Composable
-private fun NightSkyCard(
+private fun NightSkyHero(
     today: LocalDate,
+    litDates: List<LocalDate>,
     dayMap: Map<LocalDate, DayStar>,
     summary: StarSummary,
     partnerLabel: String,
     lighting: Boolean,
     celebrateDays: Int?,
     onCelebrationFinished: () -> Unit,
-    onLightToday: () -> Unit
+    onRefresh: () -> Unit,
+    onLightToday: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     var prevMine by remember { mutableStateOf(summary.todayMine) }
     var flyingStar by remember { mutableStateOf(false) }
@@ -215,19 +208,21 @@ private fun NightSkyCard(
         if (summary.todayMine && !prevMine) flyingStar = true
         prevMine = summary.todayMine
     }
+    val todayIndex = remember(litDates, today) {
+        val found = litDates.indexOf(today)
+        if (found >= 0) found else (litDates.size - 1).coerceAtLeast(0)
+    }
 
     Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(372.dp)
-            .clip(RoundedCornerShape(28.dp))
+        modifier = modifier
+            .clip(RoundedCornerShape(bottomStart = 36.dp, bottomEnd = 36.dp))
             .background(Brush.verticalGradient(listOf(NIGHT_TOP, NIGHT_MID, NIGHT_BOTTOM)))
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            drawSky(dayMap = dayMap, today = today)
+            drawSky(litDates = litDates, dayMap = dayMap, today = today)
         }
         if (flyingStar) {
-            FlyingStar(today = today, color = MY_STAR, onFinished = { flyingStar = false })
+            FlyingStar(todayIndex = todayIndex, color = MY_STAR, onFinished = { flyingStar = false })
         }
         if (celebrateDays != null) {
             SkyMilestoneOverlay(
@@ -236,11 +231,38 @@ private fun NightSkyCard(
                 modifier = Modifier.matchParentSize()
             )
         }
+        // 页头直接压在夜空上
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(start = 22.dp, end = 10.dp, top = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "我们的星空",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = Color.White
+                )
+                Text(
+                    text = "每晚点一颗星，两颗星靠近就是同框",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.White.copy(alpha = 0.62f)
+                )
+            }
+            TextButton(onClick = onRefresh) {
+                Text("刷新", color = Color.White.copy(alpha = 0.86f))
+            }
+        }
+        // 底部文案与按钮（下方区域留给 v4.3 纸片小人）
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 16.dp)
+                .padding(horizontal = 20.dp, vertical = 18.dp)
         ) {
             Text(
                 text = skyTitle(summary, partnerLabel),
@@ -252,9 +274,9 @@ private fun NightSkyCard(
             Text(
                 text = skySubtitle(summary, partnerLabel),
                 style = MaterialTheme.typography.bodySmall,
-                color = Color.White.copy(alpha = 0.74f)
+                color = Color.White.copy(alpha = 0.72f)
             )
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
             if (!summary.todayMine) {
                 Button(
                     onClick = onLightToday,
@@ -316,14 +338,23 @@ private fun skyTitle(summary: StarSummary, partnerLabel: String): String = when 
 }
 
 private fun skySubtitle(summary: StarSummary, partnerLabel: String): String = when {
-    summary.todayBoth -> "两颗星挨在一起亮了 · 这是你们的第 ${summary.togetherDays} 天同框"
-    summary.todayMine -> "等${partnerLabel}也来点亮，双星就会相遇"
+    summary.todayBoth -> "两颗星靠在一起亮了 · 这是你们的第 ${summary.togetherDays} 天同框"
+    summary.todayMine -> "等${partnerLabel}也来点亮，两颗星就会靠近"
     summary.todayPartner -> "TA 在等你点亮自己的那颗星"
     else -> "点一下，让${partnerLabel}知道你想 TA 了"
 }
 
-/** 夜空里已经点亮的所有星星：我=暖色、TA=冷色；同一天两颗星挨在一起并连线。 */
-private fun DrawScope.drawSky(dayMap: Map<LocalDate, DayStar>, today: LocalDate) {
+/**
+ * 夜空里的已点亮星星（v4.2.1）：
+ * - 每个日子按先后占一个固定星位（StarSky.starSlot），星多了也不会叠在一起、也不会移动；
+ * - 只有一个人点亮 = 一颗暗淡的星；两个人都点亮 = 两颗靠在一起的亮星（不画连线）；
+ * - 星星越多单颗半径越小（3.1dp → 1.55dp），超过 [StarSky.STAR_CAPACITY] 天的旧星退化成极暗远星，仍保留。
+ */
+private fun DrawScope.drawSky(
+    litDates: List<LocalDate>,
+    dayMap: Map<LocalDate, DayStar>,
+    today: LocalDate
+) {
     for (dot in DECOR_STARS) {
         drawCircle(
             color = Color.White.copy(alpha = dot.alpha),
@@ -331,48 +362,75 @@ private fun DrawScope.drawSky(dayMap: Map<LocalDate, DayStar>, today: LocalDate)
             center = Offset(size.width * dot.nx, size.height * dot.ny)
         )
     }
-    val entries = dayMap.entries.sortedBy { it.key }.takeLast(70)
-    for ((date, star) in entries) {
-        val base = starPosition(date, size.width, size.height)
+    val capacity = StarSky.STAR_CAPACITY
+    val shown = litDates.size.coerceAtMost(capacity)
+    val density = shown / capacity.toFloat()
+    val baseRadius = (3.1f - 1.55f * density).dp.toPx()
+
+    // 超过容量的旧星：不丢弃，变成极暗的远星
+    if (litDates.size > capacity) {
+        for (i in capacity until litDates.size) {
+            val p = farStarPosition(litDates[i], size.width, size.height)
+            drawCircle(Color.White.copy(alpha = 0.14f), radius = baseRadius * 0.32f, center = p)
+        }
+    }
+    for (i in 0 until shown) {
+        val date = litDates[i]
+        val star = dayMap[date] ?: continue
+        val slot = StarSky.starSlot(i)
+        val center = Offset(size.width * slot.nx, size.height * slot.ny)
         val isToday = date == today
         if (star.both) {
-            val gap = 7.dp.toPx()
-            val left = Offset(base.x - gap, base.y)
-            val right = Offset(base.x + gap, base.y)
-            drawLine(
-                color = Color.White.copy(alpha = 0.30f),
-                start = left,
-                end = right,
-                strokeWidth = 1.dp.toPx(),
-                cap = StrokeCap.Round
-            )
-            drawGlowStar(left, MY_STAR, isToday)
-            drawGlowStar(right, TA_STAR, isToday)
+            // 两颗星靠近：方向按序号用黄金角错开，避免整片星空排成一条条横排
+            val offset = baseRadius * 1.26f
+            val angle = i * 2.39996f
+            val dx = cos(angle) * offset
+            val dy = sin(angle) * offset
+            drawStar(Offset(center.x - dx, center.y - dy), baseRadius, MY_STAR, bright = true, isToday = isToday)
+            drawStar(Offset(center.x + dx, center.y + dy), baseRadius, TA_STAR, bright = true, isToday = isToday)
         } else {
-            drawGlowStar(base, if (star.mine) MY_STAR else TA_STAR, isToday)
+            drawStar(
+                center,
+                baseRadius,
+                if (star.mine) MY_STAR else TA_STAR,
+                bright = false,
+                isToday = isToday
+            )
         }
     }
 }
 
-private fun DrawScope.drawGlowStar(center: Offset, color: Color, isToday: Boolean) {
-    val core = (if (isToday) 4.0.dp else 3.0.dp).toPx()
-    drawCircle(color.copy(alpha = 0.15f), radius = core * 3.4f, center = center)
-    drawCircle(color.copy(alpha = 0.32f), radius = core * 2.0f, center = center)
-    drawCircle(color, radius = core, center = center)
-    if (isToday) drawCircle(Color.White, radius = core * 0.42f, center = center)
+private fun DrawScope.drawStar(center: Offset, radius: Float, color: Color, bright: Boolean, isToday: Boolean) {
+    if (isToday) {
+        drawCircle(
+            color.copy(alpha = if (bright) 0.13f else 0.08f),
+            radius = radius * 3.4f,
+            center = center
+        )
+    }
+    if (bright) {
+        drawCircle(color.copy(alpha = 0.10f), radius = radius * 2.2f, center = center)
+        drawCircle(color.copy(alpha = 0.34f), radius = radius * 1.45f, center = center)
+        drawCircle(color, radius = radius, center = center)
+        drawCircle(Color.White.copy(alpha = 0.94f), radius = radius * 0.42f, center = center)
+    } else {
+        // 只有一个人点亮：暗星，不点白心、光晕更弱也更小
+        drawCircle(color.copy(alpha = 0.08f), radius = radius * 1.8f, center = center)
+        drawCircle(color.copy(alpha = 0.46f), radius = radius * 0.80f, center = center)
+        drawCircle(color.copy(alpha = 0.66f), radius = radius * 0.36f, center = center)
+    }
 }
 
-/** 按日期生成固定位置（同一颗星每次打开都在原地）。 */
-private fun starPosition(date: LocalDate, width: Float, height: Float): Offset {
-    val rnd = Random(date.toEpochDay() * 7349L + 17L)
-    val nx = 0.07f + rnd.nextFloat() * 0.86f
-    val ny = 0.08f + rnd.nextFloat() * 0.50f
+private fun farStarPosition(date: LocalDate, width: Float, height: Float): Offset {
+    val rnd = Random(date.toEpochDay() * 9176L + 13L)
+    val nx = 0.06f + rnd.nextFloat() * 0.88f
+    val ny = 0.08f + rnd.nextFloat() * 0.60f
     return Offset(width * nx, height * ny)
 }
 
-/** 点亮成功时从下方飞上去的一颗小星（一次性，约 1.1s）。 */
+/** 点亮成功时从下方飞上去的一颗小星（一次性，约 1.1s），落点就是今天的星位。 */
 @Composable
-private fun FlyingStar(today: LocalDate, color: Color, onFinished: () -> Unit) {
+private fun FlyingStar(todayIndex: Int, color: Color, onFinished: () -> Unit) {
     val progress = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
         progress.animateTo(1f, tween(1100, easing = FastOutSlowInEasing))
@@ -381,7 +439,8 @@ private fun FlyingStar(today: LocalDate, color: Color, onFinished: () -> Unit) {
     Canvas(modifier = Modifier.fillMaxSize()) {
         val p = progress.value
         val start = Offset(size.width * 0.5f, size.height * 0.86f)
-        val target = starPosition(today, size.width, size.height)
+        val slot = StarSky.starSlot(todayIndex.coerceIn(0, StarSky.STAR_CAPACITY - 1))
+        val target = Offset(size.width * slot.nx, size.height * slot.ny)
         val cur = Offset(
             start.x + (target.x - start.x) * p,
             start.y + (target.y - start.y) * p
@@ -506,7 +565,7 @@ private fun androidx.compose.foundation.layout.BoxScope.OverlayCaption(text: Str
         textAlign = TextAlign.Center,
         modifier = Modifier
             .align(Alignment.TopCenter)
-            .padding(top = 22.dp, start = 16.dp, end = 16.dp)
+            .padding(top = 104.dp, start = 16.dp, end = 16.dp)
     )
 }
 
@@ -540,9 +599,9 @@ private fun heartPoints(count: Int = 30): List<Pair<Float, Float>> =
     }
 
 @Composable
-private fun StatsCard(summary: StarSummary, partnerLabel: String) {
+private fun StatsCard(summary: StarSummary, partnerLabel: String, modifier: Modifier = Modifier) {
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier,
         shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
@@ -624,12 +683,13 @@ private fun MonthCalendarCard(
     today: LocalDate,
     onPrev: () -> Unit,
     onNext: () -> Unit,
-    canGoNext: Boolean
+    canGoNext: Boolean,
+    modifier: Modifier = Modifier
 ) {
     val weeks = remember(month) { StarSky.monthWeeks(month) }
     val weekLabels = listOf("一", "二", "三", "四", "五", "六", "日")
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier,
         shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)

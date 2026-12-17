@@ -151,4 +151,39 @@ class StarSkyTest {
         assertEquals(29, weeks.sumOf { row -> row.count { it != null } })
         assertTrue(weeks.all { it.size == 7 })
     }
+
+    @Test
+    fun starSlot_isDeterministicAndInsideSkyBand() {
+        val a = StarSky.starSlot(42)
+        val b = StarSky.starSlot(42)
+        assertEquals(a, b)
+        for (i in 0 until StarSky.STAR_CAPACITY) {
+            val slot = StarSky.starSlot(i)
+            assertTrue("x out of band: ${slot.nx}", slot.nx in 0.07f..0.93f)
+            assertTrue("y out of band: ${slot.ny}", slot.ny in 0.21f..0.68f)
+        }
+    }
+
+    @Test
+    fun starSlot_prefixesStayApart() {
+        // 前 30 颗星两两之间不能太挤（R2 序列保证低差异铺开）
+        val pts = (0 until 30).map { StarSky.starSlot(it) }
+        var minDist = Float.MAX_VALUE
+        for (i in pts.indices) for (j in i + 1 until pts.size) {
+            val dx = pts[i].nx - pts[j].nx
+            val dy = pts[i].ny - pts[j].ny
+            minDist = minOf(minDist, dx * dx + dy * dy)
+        }
+        assertTrue("stars too close: $minDist", minDist > 0.0004f)
+    }
+
+    @Test
+    fun starSlot_fillsWholeBandWhenMany() {
+        // 满容量时四个象限都要有星，不能只堆在一角
+        val pts = (0 until StarSky.STAR_CAPACITY).map { StarSky.starSlot(it) }
+        val midX = 0.5f
+        val midY = 0.355f
+        val quadrants = pts.map { (it.nx >= midX) to (it.ny >= midY) }.toSet()
+        assertEquals(4, quadrants.size)
+    }
 }
