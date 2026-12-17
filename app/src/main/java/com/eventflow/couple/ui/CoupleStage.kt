@@ -1,6 +1,7 @@
 package com.eventflow.couple.ui
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -38,11 +39,9 @@ import kotlinx.coroutines.delay
 
 // 纸片小人配色（v4.3.1）：男生=雾蓝、女生=暖珊瑚、中性=米杏；深色夜空下浅色平涂更清楚
 private val SKIN = Color(0xFFF7DBC4)
-private val SKIN_SHADE = Color(0xFFE8C3A8)
 private val BLUSH = Color(0x66E88A96)
 private val EYE = Color(0xFF3C3147)
 private val LEG = Color(0xFF45405C)
-private val SHOE = Color(0xFF2F2A3E)
 private val MALE_OUTFIT = Color(0xFF93AEDC)
 private val MALE_ARM = Color(0xFF839DCB)
 private val MALE_HAIR = Color(0xFF3E3B54)
@@ -88,10 +87,11 @@ private data class Geom(
 }
 
 /**
- * 星空下的纸片小人（v4.3.1）：
- * - 低精度 2D 平涂拼贴（头/身/裙/腿/鞋/双臂都是简单图形，无骨骼、无 3D，不会穿模）；
+ * 星空下的纸片小人（v4.3.2）：
+ * - 低精度 2D 平涂拼贴（悬浮的圆头 + 身/裙 + 长腿 + 双臂，无脖子、无脚、无骨骼、无 3D，不会穿模）；
  * - 当天两人都点亮（同框）后，默认就**常驻牵着手**；只有一个人点亮时两人自然分开站；
- * - 点一下小人轮换动作：抱一下 → 击个掌 → 摸摸头（身高差 ≥12cm 才出）→ 牵着手，播完回到默认状态；
+ * - 点一下小人轮换动作：抱一下 → 击个掌 → 摸摸头（身高差 ≥12cm 才出）→ 牵着手；
+ *   动作的起始与结束姿态都按「默认姿态」算：已同框就从牵手姿态出发、回牵手姿态，不经过站立/垂手中间态；
  * - 动作是一次性补间（约 0.42s 进、停 1.5s、0.38s 回），不常驻耗电。
  */
 @Composable
@@ -114,6 +114,12 @@ fun CoupleStage(
     val meTaller = remember(myHeightCm, partnerHeightCm) {
         CoupleFigure.meIsTaller(myHeightCm, partnerHeightCm)
     }
+    // 同框状态切换时（对方刚打卡/刷新到对方已点亮）平滑进入/退出牵手默认姿态
+    val holdAmount by animateFloatAsState(
+        targetValue = if (holdingHands) 1f else 0f,
+        animationSpec = tween(480, easing = FastOutSlowInEasing),
+        label = "holdHands"
+    )
 
     LaunchedEffect(taps) {
         if (taps == 0) return@LaunchedEffect
@@ -148,15 +154,15 @@ fun CoupleStage(
 
             val action = shown
             val actionPose = if (action == null) 0f else pose.value
-            // 间距：同框后默认牵手（靠得近）；未同框时自然分开站
-            val idleGapFactor = if (holdingHands) 0.172f else 0.205f
+            // 默认姿态：已同框 = 牵手（近一点）；未同框 = 自然分开站
+            val restGapFactor = 0.205f + (0.172f - 0.205f) * holdAmount
             val targetGapFactor = when (action) {
                 CoupleAction.HUG -> 0.132f
                 CoupleAction.HIGH_FIVE, CoupleAction.HEAD_PAT -> 0.160f
                 CoupleAction.HOLD -> 0.172f
-                null -> idleGapFactor
+                null -> restGapFactor
             }
-            val gap = size.width * (idleGapFactor + (targetGapFactor - idleGapFactor) * actionPose)
+            val gap = size.width * (restGapFactor + (targetGapFactor - restGapFactor) * actionPose)
             val myX = centerX - gap / 2f
             val taX = centerX + gap / 2f
 
@@ -188,15 +194,14 @@ fun CoupleStage(
             val holdMy = Offset(midX - 1.5.dp.toPx(), shorterShoulder + shortH * 0.22f)
             val holdTa = Offset(midX + 1.5.dp.toPx(), shorterShoulder + shortH * 0.22f)
 
-            var targetMy = me.innerHandIdle
-            var targetTa = ta.innerHandIdle
-            var handT = actionPose
+            // 默认手势：已同框就是牵着手（不是垂手站立）；动作从默认姿态出发、也回到默认姿态
+            val restMy = lerpOffset(me.innerHandIdle, holdMy, holdAmount)
+            val restTa = lerpOffset(ta.innerHandIdle, holdTa, holdAmount)
+            var targetMy = restMy
+            var targetTa = restTa
+            val handT = actionPose
             when (action) {
-                null -> if (holdingHands) {
-                    targetMy = holdMy
-                    targetTa = holdTa
-                    handT = 1f
-                }
+                null -> Unit
                 CoupleAction.HOLD -> {
                     targetMy = holdMy
                     targetTa = holdTa
@@ -219,8 +224,8 @@ fun CoupleStage(
                     }
                 }
             }
-            val myHand = lerpOffset(me.innerHandIdle, targetMy, handT)
-            val taHand = lerpOffset(ta.innerHandIdle, targetTa, handT)
+            val myHand = lerpOffset(restMy, targetMy, handT)
+            val taHand = lerpOffset(restTa, targetTa, handT)
 
             val myOuterHand = when (action) {
                 CoupleAction.HUG -> lerpOffset(
@@ -289,9 +294,12 @@ fun CoupleStage(
 }
 
 private fun geomOf(x: Float, groundY: Float, h: Float, facing: Float): Geom {
-    val headR = h * 0.150f
+    val headR = h * 0.145f
     val headCy = groundY - h + headR
-    val torsoTop = headCy + headR + h * 0.012f
+    // 悬浮头部：头与身体之间留一点空隙，不画脖子
+    val torsoTop = headCy + headR + h * 0.018f
+    // 腿长 = 躯干长度的 2/3（比之前略长，但不夸张）
+    val torsoLen = h * 0.405f
     return Geom(
         x = x,
         groundY = groundY,
@@ -299,7 +307,7 @@ private fun geomOf(x: Float, groundY: Float, h: Float, facing: Float): Geom {
         headR = headR,
         headCy = headCy,
         torsoTop = torsoTop,
-        torsoBottom = groundY - h * 0.27f,
+        torsoBottom = torsoTop + torsoLen,
         shoulderY = torsoTop + h * 0.12f,
         bodyHalf = h * 0.155f,
         facing = facing
@@ -320,23 +328,15 @@ private fun DrawScope.drawShadow(g: Geom) {
 }
 
 private fun DrawScope.drawFigureBody(g: Geom, pal: FigurePalette) {
-    // 腿 + 小鞋子
-    val legW = g.h * 0.09f
+    // 腿：两条圆头长腿直接落到地面（不画脚/鞋），长度约为躯干的 2/3
+    val legW = g.h * 0.085f
     for (sign in listOf(-1f, 1f)) {
         drawLine(
             color = LEG,
-            start = Offset(g.x + sign * g.h * 0.075f, g.torsoBottom - g.h * 0.02f),
-            end = Offset(g.x + sign * g.h * 0.075f, g.groundY - g.h * 0.065f),
+            start = Offset(g.x + sign * g.h * 0.07f, g.torsoBottom - g.h * 0.02f),
+            end = Offset(g.x + sign * g.h * 0.07f, g.groundY - g.h * 0.045f),
             strokeWidth = legW,
             cap = StrokeCap.Round
-        )
-        drawOval(
-            color = SHOE,
-            topLeft = Offset(
-                g.x + sign * g.h * 0.075f - g.h * 0.075f + g.facing * g.h * 0.015f,
-                g.groundY - g.h * 0.085f
-            ),
-            size = Size(g.h * 0.15f, g.h * 0.075f)
         )
     }
     // 女生长发（在身体后面）
@@ -357,11 +357,11 @@ private fun DrawScope.drawFigureBody(g: Geom, pal: FigurePalette) {
             size = Size(g.bodyHalf * 2f, waistY - g.torsoTop + g.h * 0.04f),
             cornerRadius = CornerRadius(g.bodyHalf * 0.72f, g.bodyHalf * 0.72f)
         )
-        val hemY = g.torsoBottom + g.h * 0.035f
+        val hemY = g.torsoBottom + g.h * 0.015f
         val skirt = Path().apply {
             moveTo(g.x - g.bodyHalf * 0.92f, waistY)
-            lineTo(g.x - g.bodyHalf * 1.42f, hemY - g.h * 0.02f)
-            quadraticBezierTo(g.x, hemY + g.h * 0.075f, g.x + g.bodyHalf * 1.42f, hemY - g.h * 0.02f)
+            lineTo(g.x - g.bodyHalf * 1.38f, hemY - g.h * 0.01f)
+            quadraticBezierTo(g.x, hemY + g.h * 0.03f, g.x + g.bodyHalf * 1.38f, hemY - g.h * 0.01f)
             lineTo(g.x + g.bodyHalf * 0.92f, waistY)
             close()
         }
@@ -377,14 +377,14 @@ private fun DrawScope.drawFigureBody(g: Geom, pal: FigurePalette) {
         drawRoundRect(
             color = pal.outfit,
             topLeft = Offset(g.x - g.bodyHalf, g.torsoTop),
-            size = Size(g.bodyHalf * 2f, g.torsoBottom - g.torsoTop + g.h * 0.055f),
+            size = Size(g.bodyHalf * 2f, g.torsoBottom - g.torsoTop + g.h * 0.03f),
             cornerRadius = CornerRadius(g.h * 0.115f, g.h * 0.115f)
         )
         drawRoundRect(
             color = pal.arm.copy(alpha = 0.75f),
-            topLeft = Offset(g.x - g.bodyHalf * 0.98f, g.torsoBottom - g.h * 0.055f),
-            size = Size(g.bodyHalf * 1.96f, g.h * 0.095f),
-            cornerRadius = CornerRadius(g.h * 0.045f, g.h * 0.045f)
+            topLeft = Offset(g.x - g.bodyHalf * 0.98f, g.torsoBottom - g.h * 0.045f),
+            size = Size(g.bodyHalf * 1.96f, g.h * 0.072f),
+            cornerRadius = CornerRadius(g.h * 0.035f, g.h * 0.035f)
         )
         drawArc(
             color = Color.White.copy(alpha = 0.38f),
@@ -396,14 +396,7 @@ private fun DrawScope.drawFigureBody(g: Geom, pal: FigurePalette) {
             style = Stroke(width = g.h * 0.018f, cap = StrokeCap.Round)
         )
     }
-    // 脖子
-    drawRoundRect(
-        color = SKIN_SHADE,
-        topLeft = Offset(g.x - g.h * 0.032f, g.headCy + g.headR * 0.72f),
-        size = Size(g.h * 0.064f, g.h * 0.06f),
-        cornerRadius = CornerRadius(g.h * 0.02f, g.h * 0.02f)
-    )
-    // 头
+    // 悬浮的头部（不画脖子，头与身体之间有空隙）
     drawCircle(color = SKIN, radius = g.headR, center = Offset(g.x, g.headCy))
     // 头发（上半圆帽）+ 高光
     drawArc(
