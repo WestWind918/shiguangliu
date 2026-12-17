@@ -75,7 +75,7 @@ fun AgreementScreen(onAgree: () -> Unit) {
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "不同意将无法使用本应用；你随时可以在「我的」页重新查看这两份文档。",
+                text = "不同意将无法使用，之后可在「我的」页查看",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

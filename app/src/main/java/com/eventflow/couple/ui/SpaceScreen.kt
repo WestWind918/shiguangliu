@@ -185,14 +185,6 @@ fun SpaceScreen(
                     .padding(horizontal = 16.dp)
             )
         }
-        item(key = "footnote") {
-            Text(
-                text = "同框 = 同一天两个人都点亮了；点一下夜空里的小人，会牵手、拥抱、击掌或摸摸头。今天没人来也没关系，星星只增不减。",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 20.dp)
-            )
-        }
     }
 }
 
@@ -269,7 +261,7 @@ private fun NightSkyHero(
                     color = Color.White
                 )
                 Text(
-                    text = "每晚点一颗星，两颗星靠近就是同框",
+                    text = "每天点一颗星，两颗星靠近就是同框",
                     style = MaterialTheme.typography.bodySmall,
                     color = Color.White.copy(alpha = 0.62f)
                 )
@@ -359,7 +351,7 @@ private fun skyTitle(summary: StarSummary, partnerLabel: String): String = when 
 }
 
 private fun skySubtitle(summary: StarSummary, partnerLabel: String): String = when {
-    summary.todayBoth -> "两颗星靠在一起亮了 · 这是你们的第 ${summary.togetherDays} 天同框"
+    summary.todayBoth -> "两颗星靠在一起了 · 第 ${summary.togetherDays} 天同框"
     summary.todayMine -> "等${partnerLabel}也来点亮，两颗星就会靠近"
     summary.todayPartner -> "TA 在等你点亮自己的那颗星"
     else -> "点一下，让${partnerLabel}知道你想 TA 了"

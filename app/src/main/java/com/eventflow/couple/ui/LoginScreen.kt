@@ -84,7 +84,7 @@ fun LoginScreen(
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "第一次登录会自动创建账号",
+                        text = "未注册邮箱会自动创建账号",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -201,7 +201,7 @@ fun LoginScreen(
 
             Spacer(Modifier.height(18.dp))
             Text(
-                text = "验证码由腾讯云开发发送到你的邮箱，不会读取或要求授权你的邮箱。收不到请检查垃圾邮件。",
+                text = "验证码会发到你的邮箱，收不到请查看垃圾邮件",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 lineHeight = 18.sp

@@ -118,7 +118,7 @@ fun PairScreen(
                         Text("我来创建", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "创建后生成一个一次性邀请码，发给对方输入即可配对。",
+                            "生成一次性邀请码",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -170,7 +170,7 @@ fun PairScreen(
                         Text("加入对方", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "输入对方发给你的 8 位邀请码。",
+                            "输入对方的 8 位邀请码",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -214,7 +214,7 @@ fun PairScreen(
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = "把下面的邀请码发给对方，让对方在「加入对方」里输入。对方加入后，点「刷新配对状态」即可进入时间线。",
+                    text = "把邀请码发给对方，加入后点「刷新配对状态」",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     lineHeight = 22.sp

@@ -135,11 +135,6 @@ fun AnniversaryScreen(
                         style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.primary
                     )
-                    Text(
-                        text = "重要的日子、里程碑与约定",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
                 TextButton(onClick = onRefresh, enabled = !refreshing) {
                     Text(if (refreshing) "刷新中…" else "刷新")
@@ -183,7 +178,7 @@ fun AnniversaryScreen(
                 if (active.isEmpty()) {
                     item(key = "empty-hint") {
                         Text(
-                            text = "还没有纪念日。从下面选一个类型加进来：\n在一起的日子、生日、约定倒计时，或任何想记住的日子。",
+                            text = "还没有纪念日，从下面添加一个",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
@@ -233,7 +228,7 @@ fun AnniversaryScreen(
                 if (active.isNotEmpty()) {
                     item(key = "footer") {
                         Text(
-                            text = "共 ${active.size} 个日子 · 过零点自动更新天数",
+                            text = "共 ${active.size} 个日子",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 2.dp)
@@ -366,7 +361,7 @@ private fun TogetherHeroCard(
                     modifier = Modifier.padding(top = 4.dp)
                 )
                 Text(
-                    text = "在下面选「在一起」添加起始日，这里会显示天数、满月、100 天和周年里程碑。",
+                    text = "添加在一起的日子，自动计算天数与里程碑",
                     style = MaterialTheme.typography.bodySmall,
                     color = Color.White.copy(alpha = 0.85f),
                     lineHeight = 20.sp,
@@ -433,12 +428,6 @@ private fun TogetherHeroCard(
                         color = Color.White
                     )
                 }
-                Text(
-                    text = "${formatDate(start)} 起 · 满月、100 天、520 天与周年会自动计算",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.78f),
-                    modifier = Modifier.padding(top = 8.dp)
-                )
             }
         }
     }

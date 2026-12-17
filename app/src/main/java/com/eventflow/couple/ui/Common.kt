@@ -50,7 +50,7 @@ fun LogoutConfirmDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("退出登录？") },
-        text = { Text("退出后需要重新用邮箱验证码登录，本地缓存的时间线也会清空（云端数据不受影响）。") },
+        text = { Text("退出后需重新登录，本机缓存会清空，云端数据不受影响。") },
         confirmButton = {
             TextButton(onClick = onConfirm) {
                 Text("退出", color = MaterialTheme.colorScheme.error)

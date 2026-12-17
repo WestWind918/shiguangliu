@@ -992,7 +992,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectWhisperPreset(index: Int) {
-        _whisper.value = _whisper.value.copy(preset = index, error = null)
+        val state = _whisper.value
+        val custom = index == WhisperPresets.CUSTOM
+        _whisper.value = state.copy(
+            preset = index,
+            // v4.3.4 自定义改日历/时间选择器：首次切到自定义时给一个默认日期（明天）与时间（21:00）
+            customDate = if (custom && state.customDate.isBlank()) LocalDate.now().plusDays(1).toString() else state.customDate,
+            customTime = if (custom && state.customTime.isBlank()) "21:00" else state.customTime,
+            error = null
+        )
     }
 
     fun updateWhisperCustomDate(value: String) {
@@ -1051,7 +1059,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
         if (unlockAt == null) {
             val msg = if (state.preset == WhisperPresets.CUSTOM) {
-                "请填写未来的日期（YYYY-MM-DD）和时间（HH:mm）"
+                "请选择未来的日期和时间"
             } else {
                 "解锁时间必须晚于现在"
             }

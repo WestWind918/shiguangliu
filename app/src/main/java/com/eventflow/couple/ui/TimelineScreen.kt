@@ -150,11 +150,6 @@ fun TimelineScreen(
                         style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.primary
                     )
-                    Text(
-                        text = "两个人的时间线",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = onRefresh, enabled = !state.refreshing) {
@@ -218,7 +213,7 @@ fun TimelineScreen(
                 ) {
                     item(key = "header") {
                         Text(
-                            text = "共 ${records.size} 条记录 · 下拉可刷新",
+                            text = "共 ${records.size} 条记录",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(bottom = 2.dp)
@@ -319,7 +314,7 @@ fun TimelineScreen(
                     if (hasPhoto) {
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "这条记录带照片，编辑时照片保持不变（如需换图可删除后重新记录）。",
+                            text = "编辑时保留原照片",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

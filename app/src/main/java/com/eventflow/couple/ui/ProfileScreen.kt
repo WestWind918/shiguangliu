@@ -35,7 +35,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.SelectableDates
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -82,6 +90,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.eventflow.couple.domain.WhisperPresets
 import kotlinx.coroutines.delay
 import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneOffset
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
@@ -418,11 +429,6 @@ fun ProfileScreen(
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
-                                    Text(
-                                        text = "只有你自己能看到，对方看不到",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
                                 }
                                 Text(
                                     text = if (partnerNickname.isBlank()) "未设置" else partnerNickname,
@@ -445,11 +451,6 @@ fun ProfileScreen(
                                         text = "我的小人形象",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = "出现在「空间」星空下的小人，自己设置性别和身高",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                                 Text(
@@ -475,7 +476,7 @@ fun ProfileScreen(
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
-                                        text = "把记录、纪念日与原图打包到系统下载目录（自己留档用）",
+                                        text = "打包到下载目录",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -502,7 +503,7 @@ fun ProfileScreen(
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
-                                        text = "纪念日、生日与约定的本地提醒；不同机型可能延迟，关闭不影响其他功能",
+                                        text = "本地提醒，部分机型可能延迟",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -529,11 +530,6 @@ fun ProfileScreen(
                                         text = "用户协议与隐私政策",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = "查看数据如何被收集、存储与保护，以及你的权利",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                                 Text(
@@ -616,7 +612,7 @@ fun ProfileScreen(
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = "这个称呼只保存在你的账号里，对方看不到；时间线上 TA 的记录会显示这个称呼。",
+                        text = "只有你可见，用于时间线显示 TA",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -776,7 +772,7 @@ private fun WhisperScreen(
                 Spacer(Modifier.height(6.dp))
                 if (whispers.isEmpty()) {
                     Text(
-                        text = "这里还没有悄悄话。\n有些话现在不方便说，就写下来封存，定个时间让 TA 那时候再拆。",
+                        text = "还没有悄悄话，写一封封存起来吧",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
@@ -818,14 +814,6 @@ private fun WhisperScreen(
                         Spacer(Modifier.height(10.dp))
                     }
                 }
-                if (whispers.isNotEmpty()) {
-                    Text(
-                        text = "写完的时间会记在信封上；到点前正文和图片不会传到对方手机。",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 4.dp, bottom = 24.dp)
-                    )
-                }
                 Spacer(Modifier.height(24.dp))
             }
         }
@@ -840,7 +828,7 @@ private fun WhisperScreen(
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
             title = { Text("删除这封悄悄话？") },
-            text = { Text("只有 TA 还没拆之前才能删除。删除后会留下一条「已删除」的标记：你这边还能看到原文和图片，TA 那边只显示「发送了一条悄悄话 · 已删除」，看不到内容；TA 拆阅过之后就不能再删了。") },
+            text = { Text("未拆封前可删，删后留痕；已拆阅不能删。") },
             confirmButton = {
                 TextButton(onClick = {
                     pendingDelete = null
@@ -1105,7 +1093,7 @@ private fun MyWhisperCard(
                                 "已删除 · TA 还没拆到，只有你还看得到这封信"
                             }
                             item.openedAt != null -> "TA 已拆阅 · ${formatWhisperTime(item.openedAt)}"
-                            else -> "TA 还没拆 · ${formatWhisperTime(item.unlockAt)} 之后可拆，之前可删"
+                            else -> "TA 还没拆 · ${formatWhisperTime(item.unlockAt)} 之后可拆"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = when {
@@ -1161,6 +1149,14 @@ private fun WhisperWriteForm(
     onRemovePhoto: () -> Unit,
     onSubmit: () -> Unit
 ) {
+    val pickedDate = remember(state.customDate) {
+        runCatching { LocalDate.parse(state.customDate.trim()) }.getOrNull()
+    }
+    val pickedTime = remember(state.customTime) {
+        runCatching { LocalTime.parse(state.customTime.trim(), java.time.format.DateTimeFormatter.ofPattern("H:mm")) }.getOrNull()
+    }
+    var showDatePicker by remember { mutableStateOf(false) }
+    var showTimePicker by remember { mutableStateOf(false) }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1244,31 +1240,68 @@ private fun WhisperWriteForm(
         if (state.preset == WhisperPresets.CUSTOM) {
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
-                    value = state.customDate,
-                    onValueChange = onCustomDateChange,
+                Surface(
+                    onClick = { showDatePicker = true },
                     modifier = Modifier.weight(1f),
-                    placeholder = { Text("2026-12-24") },
-                    singleLine = true,
                     shape = RoundedCornerShape(14.dp),
-                    textStyle = MaterialTheme.typography.bodyMedium
-                )
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = pickedDate?.let { "${it.year}年${it.monthValue}月${it.dayOfMonth}日" } ?: "选择日期",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (pickedDate != null) MaterialTheme.colorScheme.onSurface
+                            else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "日历",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
                 Spacer(Modifier.size(8.dp))
-                OutlinedTextField(
-                    value = state.customTime,
-                    onValueChange = onCustomTimeChange,
-                    modifier = Modifier.width(98.dp),
-                    placeholder = { Text("21:00") },
-                    singleLine = true,
+                Surface(
+                    onClick = { showTimePicker = true },
+                    modifier = Modifier.width(112.dp),
                     shape = RoundedCornerShape(14.dp),
-                    textStyle = MaterialTheme.typography.bodyMedium
-                )
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Text(
+                        text = pickedTime?.let { "%02d:%02d".format(it.hour, it.minute) } ?: "选择时间",
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (pickedTime != null) MaterialTheme.colorScheme.onSurface
+                        else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
-            Text(
-                text = "日期格式 YYYY-MM-DD，时间 HH:mm；必须是未来的时间",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp)
+        }
+        if (showDatePicker) {
+            WhisperDatePickerDialog(
+                initialDate = pickedDate,
+                today = LocalDate.now(),
+                onDismiss = { showDatePicker = false },
+                onConfirm = { date ->
+                    showDatePicker = false
+                    onCustomDateChange(date.toString())
+                }
+            )
+        }
+        if (showTimePicker) {
+            WhisperTimePickerDialog(
+                initial = pickedTime ?: LocalTime.of(21, 0),
+                onDismiss = { showTimePicker = false },
+                onConfirm = { hour, minute ->
+                    showTimePicker = false
+                    onCustomTimeChange("%02d:%02d".format(hour, minute))
+                }
             )
         }
         state.error?.let { error ->
@@ -1292,7 +1325,7 @@ private fun WhisperWriteForm(
         }
         Spacer(Modifier.height(10.dp))
         Text(
-            text = "会记下你此刻的写作时间；到点前，对方手机里只会有一封没拆的信封，正文和图片不会下发。",
+            text = "到点前对方看不到正文和图片",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             lineHeight = 17.sp
@@ -1328,12 +1361,6 @@ private fun FigureDialog(
         title = { Text("我的小人形象") },
         text = {
             Column {
-                Text(
-                    text = "性别决定配色和发型",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("M" to "男生", "F" to "女生", "" to "中性").forEach { (value, label) ->
                         FilterChip(
@@ -1367,11 +1394,6 @@ private fun FigureDialog(
                     valueRange = 140f..210f,
                     steps = 69
                 )
-                Text(
-                    text = "身高只影响小人的整体高度，不会把动作拉变形；两人差 12cm 以上才会「摸摸头」，否则换成击掌。",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
         },
         confirmButton = {
@@ -1385,3 +1407,85 @@ private fun FigureDialog(
         }
     )
 }
+
+
+/** v4.3.4 悄悄话自定义解锁日期：改用日历选择器（可选今天及以后）。 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WhisperDatePickerDialog(
+    initialDate: LocalDate?,
+    today: LocalDate,
+    onDismiss: () -> Unit,
+    onConfirm: (LocalDate) -> Unit
+) {
+    val selectableDates = remember(today) {
+        object : SelectableDates {
+            override fun isSelectableDate(utcTimeMillis: Long): Boolean =
+                utcToLocalDate(utcTimeMillis) >= today
+        }
+    }
+    val datePickerState = rememberDatePickerState(
+        initialSelectedDateMillis = localToUtcMillis(initialDate ?: today.plusDays(1)),
+        yearRange = today.year..(today.year + 5),
+        selectableDates = selectableDates
+    )
+    DatePickerDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val picked = datePickerState.selectedDateMillis?.let(::utcToLocalDate)
+                    if (picked != null) onConfirm(picked) else onDismiss()
+                },
+                enabled = datePickerState.selectedDateMillis != null
+            ) { Text("确定") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    ) {
+        DatePicker(
+            state = datePickerState,
+            title = {
+                Text(
+                    text = "选择拆信日期",
+                    modifier = Modifier.padding(start = 24.dp, top = 16.dp),
+                    style = MaterialTheme.typography.labelLarge
+                )
+            },
+            showModeToggle = true
+        )
+    }
+}
+
+/** v4.3.4 悄悄话自定义解锁时间：24 小时制时间选择器。 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WhisperTimePickerDialog(
+    initial: LocalTime,
+    onDismiss: () -> Unit,
+    onConfirm: (Int, Int) -> Unit
+) {
+    val timePickerState = rememberTimePickerState(
+        initialHour = initial.hour,
+        initialMinute = initial.minute,
+        is24Hour = true
+    )
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("选择拆信时间") },
+        text = {
+            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                TimePicker(state = timePickerState)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(timePickerState.hour, timePickerState.minute) }) { Text("确定") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    )
+}
+
+private fun localToUtcMillis(date: LocalDate): Long =
+    date.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+
+private fun utcToLocalDate(utcMillis: Long): LocalDate =
+    Instant.ofEpochMilli(utcMillis).atZone(ZoneOffset.UTC).toLocalDate()

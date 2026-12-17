@@ -309,11 +309,7 @@ fun ImageCropDialog(
                 }
 
                 Text(
-                    text = if (request.avatar) {
-                        "拖动或双指缩放，头像会按圆框裁成方形图片"
-                    } else {
-                        "拖动或双指缩放，框选的部分会铺满上半屏名片"
-                    },
+                    text = "拖动或双指缩放，选好范围",
                     style = MaterialTheme.typography.labelSmall,
                     color = Color.White.copy(alpha = 0.68f),
                     textAlign = TextAlign.Center,
