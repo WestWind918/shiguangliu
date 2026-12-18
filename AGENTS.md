@@ -31,7 +31,7 @@
 - 固定链路：`UI → ViewModel → Repository → Room`。Room 是本地唯一事实来源；UI 只观察 Room，不直接调 HTTP 或 DAO。
 - 首页（M8/M9）为底部三 Tab「时间线 / 纪念日 / 我的」+ `HorizontalPager` 并列滑动，不得再改回二级页/返回按钮；纪念日页顶部主卡与桌面小组件都只读 Room 派生数据；时间线作者标识用 `MemberAvatar`（fileId 作 Coil 缓存键）+ 称呼（本人「我」，对方显示 `session.partnerNickname`，空则「TA」），未设置头像用暖色爱心兜底。
 - HomeScreen 的 Scaffold 必须 `contentWindowInsets = WindowInsets(0)`（页头自己做 `statusBarsPadding`，否则顶部双倍状态栏空白）；纪念日新增表单默认收起（`AnniversaryUiState.formOpen=false`），由「＋ 新增纪念日」按钮展开；时间线情绪标签固定 `甜甜/想念/委屈` 三个。
-- 「我的」页（v2.6）：名片封面占上半屏并顶到状态栏（无页头标题/介绍文字），封面左下放 76dp `MemberAvatar` +「我」，「点头像或背景，换一张」仅在头像或背景缺失或上传中显示；头像/名片背景选图后必须先走 `ImageCropDialog` 裁剪（头像 1:1、背景按上半屏比例）再上传，不得直接传原图；悄悄话入口是第三栏右下角 56dp 圆形悬浮信封（`ic_mail`），有未拆的对方悄悄话时在信封右上角挂 20dp 红色爱心角标（`ic_heart`），不显示数字、不新增整行卡片。
+- 「我的」页（v2.6）：名片封面占上半屏并顶到状态栏（无页头标题/介绍文字），封面左下放 76dp `MemberAvatar` +「我」，「点头像或背景，换一张」仅在头像或背景缺失或上传中显示；头像/名片背景选图后必须先走 `ImageCropDialog` 裁剪（头像 1:1、背景按上半屏比例）再上传，不得直接传原图；悄悄话入口是第三栏右下角 56dp 圆形悬浮信封（`ic_mail`），有对方写来、尚未点进看过的悄悄话时在信封右上角挂 20dp 红色爱心角标（`ic_heart`），不显示数字、不新增整行卡片；**点进悄悄话查看一次后红心即消失（不必等拆封）**——已看过的来信 id 存在本地 `UiPrefs.seenWhisperIds`（点悬浮信封时把当前所有来信 id 记入），新来信 id 未看过仍会重新出红心。
 - 桌面小组件只读 `widget/WidgetSnapshotStore` 的 SharedPreferences 快照（ViewModel 在数据变化时写入），不联网、不直接打开 Room。
 - 同步层独立（WorkManager + 手动下拉刷新），是唯一允许发业务 HTTP 请求的模块；Repository 不做「有时本地、有时远端」的分支。
 - 接口统一返回 `{ "ok": true, "data": ... }` 或 `{ "ok": false, "code": "...", "message": "..." }`。
@@ -101,6 +101,8 @@
 - v4.3（0.5.0，versionCode 6）：纸片小人已接入星空（性别配色/身高缩放/牵手·拥抱·击掌·摸头），「我的」页可设形象；真机验收通过。
 - v4.3.1（0.5.1，versionCode 7）：同框当天默认常驻牵手 + 美术打磨（A 字裙/鞋/暖光/爱心闪光）；vivo 单机验收（另一台被带走）。后续只用留机继续开发。
 - v4.3.5 / v4.3.6（0.5.4，versionCode 10）：全应用小字精简、悄悄话自定义解锁改日历/时间选择器、纸片小人比例按「可见腿长 ≈ 躯干 2/3」修正（躯干 0.388h、腿 0.304h，总高不变）；2026-12-17 22:54 双机（vivo 10AE9Q037T000GZ、iQOO 10AF932EL900AHM）`adb install -r` 覆盖安装成功（保留登录）。
+- v4.3.7（0.5.5，versionCode 11）：悄悄话信封红心改为「点进查看一次即消失」（本地 `UiPrefs` 记录已看来信 id，不等拆封）；构建通过，APK 已放项目根 `shiguangliu-0.5.5.apk`，未确认安装到手机。
+- v4.4（0.5.6，versionCode 12）：照片上传抗并发拥堵——客户端 `SyncManager.uploadPhoto` 加 `Mutex` 单客户端串行上传；`domain/UploadRetry` 对超时/IO 异常与 HTTP 408·429·5xx 做 4 次指数退避（0.8s→1.6s→3.2s+0~300ms 抖动，同 uploadId 幂等），业务 4xx 不重试；重试时时间线/头像背景/悄悄话三处上传文案显示「网络拥挤，重试中…」并发一次提示；`ImageCompressor` 收紧到最长边 1280px、目标 ≤1MB（裁剪预览仍 1600px）；单测 69 条全过。
 
 ## 图片查看与日期选择（v4.1）
 

@@ -16,11 +16,17 @@ import com.eventflow.couple.data.db.RecordSyncState
 import com.eventflow.couple.data.db.SessionEntity
 import com.eventflow.couple.data.db.WhisperEntity
 import com.eventflow.couple.data.str
+import com.eventflow.couple.domain.UploadRetry
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.net.SocketTimeoutException
 import java.time.LocalDate
 import java.util.UUID
+import kotlin.random.Random
 
 data class InviteInfo(val code: String, val expiresAt: Long)
 
@@ -37,6 +43,9 @@ class SyncManager(
     private val auth: AuthManager
 ) {
     private val dao = db.dao()
+
+    /** 客户端上传排队：同一进程同一时间只传一张照片，其余上传在这里排队等前一张结束。 */
+    private val uploadMutex = Mutex()
 
     /**
      * 拉取当前用户的配对状态，写入 session。
@@ -414,31 +423,49 @@ class SyncManager(
             ?: throw IllegalStateException("服务端返回数据异常")
     }
 
-    /** 上传压缩后的照片（base64 JSON），返回云存储 fileId；仅在线可用。 */
-    suspend fun uploadPhoto(jpegBytes: ByteArray): String {
-        // 同一张图重试复用 uploadId：服务端按 uploadId 幂等，超时重试不会留下重复文件
+    /**
+     * 上传压缩后的照片（base64 JSON），返回云存储 fileId；仅在线可用。
+     * 并发拥堵时的客户端排队（v4.4）：
+     * - [uploadMutex] 保证同一客户端一次只传一张；
+     * - 超时/断网/HTTP 408·429·5xx 自动指数退避重试（0.8s→1.6s→3.2s + 抖动，最多 4 次），
+     *   每次重试前回调 [onRetry]，界面据此显示「网络拥挤，正在重试…」；
+     * - 每次重试复用同一个 uploadId，服务端幂等，不会产生重复文件/记录；业务 4xx 不重试。
+     */
+    suspend fun uploadPhoto(jpegBytes: ByteArray, onRetry: () -> Unit = {}): String = uploadMutex.withLock {
         val uploadId = UUID.randomUUID().toString()
         val body = JSONObject()
             .put("uploadId", uploadId)
             .put("contentType", "image/jpeg")
             .put("base64", Base64.encodeToString(jpegBytes, Base64.NO_WRAP))
         var lastError: Throwable? = null
-        for (attempt in 1..2) {
+        for (attempt in 1..UploadRetry.MAX_ATTEMPTS) {
             try {
                 val data = api.post("/photos/upload", body)
-                return data.str("fileId").ifEmpty {
+                return@withLock data.str("fileId").ifEmpty {
                     throw IllegalStateException("照片上传失败")
                 }
-            } catch (e: java.net.SocketTimeoutException) {
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                val retriable = when (e) {
+                    is IOException -> true
+                    is ApiException -> UploadRetry.isRetriable(e.httpStatus)
+                    else -> false
+                }
                 lastError = e
-            } catch (e: java.io.IOException) {
-                lastError = e
+                if (!retriable || attempt >= UploadRetry.MAX_ATTEMPTS) break
+                onRetry()
+                delay(UploadRetry.backoffMillis(attempt, Random.nextLong(0L, 300L)))
             }
         }
-        if (lastError is java.net.SocketTimeoutException) {
-            throw ApiException(408, "UPLOAD_TIMEOUT", "照片上传超时，请检查网络后重试")
+        val err = lastError ?: IllegalStateException("照片上传失败")
+        when {
+            err is SocketTimeoutException ->
+                throw ApiException(408, "UPLOAD_TIMEOUT", "照片上传超时，请检查网络后重试")
+            err is ApiException && UploadRetry.isRetriable(err.httpStatus) ->
+                throw ApiException(503, "UPLOAD_BUSY", "网络拥挤，请稍后重试")
+            else -> throw err
         }
-        throw lastError ?: IllegalStateException("照片上传失败")
     }
 
     /** 批量取当前空间照片的限时下载链接（fileId -> url）。 */

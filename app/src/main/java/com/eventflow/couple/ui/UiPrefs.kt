@@ -17,6 +17,7 @@ object UiPrefs {
     private const val PREFS = "eventflow_legal"
     private const val KEY_AGREED = "legal_agreed_v1"
     private const val KEY_NOTIF_PROMPT = "notif_prompt_shown_v1"
+    private const val KEY_SEEN_WHISPERS = "seen_whisper_ids_v1"
 
     /** 协议主版本号：隐私政策/用户协议有实质修改时递增，强制重新同意。 */
     const val LEGAL_VERSION = 1
@@ -76,6 +77,19 @@ object UiPrefs {
         if (prefs.getString(key, "") == value) return false
         prefs.edit().putString(key, value).apply()
         return true
+    }
+
+    /** 已点进看过的 TA 的悄悄话 id：查看一次后，信封右上角红心就不再出现（不必等拆封）。 */
+    fun seenWhisperIds(context: Context): Set<String> =
+        prefs(context).getStringSet(KEY_SEEN_WHISPERS, emptySet())?.toSet() ?: emptySet()
+
+    fun markWhispersSeen(context: Context, ids: Collection<String>) {
+        if (ids.isEmpty()) return
+        val prefs = prefs(context)
+        val merged = prefs.getStringSet(KEY_SEEN_WHISPERS, emptySet())?.toMutableSet() ?: mutableSetOf()
+        if (merged.addAll(ids)) {
+            prefs.edit().putStringSet(KEY_SEEN_WHISPERS, merged).apply()
+        }
     }
 
     private fun prefs(context: Context) =

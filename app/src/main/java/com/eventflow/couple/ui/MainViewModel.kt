@@ -83,6 +83,8 @@ data class TimelineUiState(
     val retrying: Boolean = false,
     val exporting: Boolean = false,
     val attachingPhoto: Boolean = false,
+    /** 照片上传遇到网络拥堵正在退避重试（v4.4），界面显示「网络拥挤，重试中…」 */
+    val uploadRetrying: Boolean = false,
     val attachedFileId: String? = null,
     val attachedPreviewUri: String? = null,
     val draft: String = "",
@@ -113,6 +115,8 @@ data class AnniversaryUiState(
 data class ProfileUiState(
     val uploadingAvatar: Boolean = false,
     val uploadingBackground: Boolean = false,
+    /** 头像/背景上传遇到网络拥堵正在退避重试（v4.4） */
+    val uploadRetrying: Boolean = false,
     val savingNickname: Boolean = false,
     val savingFigure: Boolean = false,
     val error: String? = null
@@ -130,6 +134,8 @@ data class WhisperUiState(
     val attachedFileId: String? = null,
     val attachedPreviewUri: String? = null,
     val attachingPhoto: Boolean = false,
+    /** 悄悄话照片上传遇到网络拥堵正在退避重试（v4.4） */
+    val uploadRetrying: Boolean = false,
     val preset: Int = WhisperPresets.ONE_HOUR,
     val customDate: String = "",
     val customTime: String = "",
@@ -629,25 +635,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // 照片（M6）
     // ---------------------------------------------------------------------
 
-    /** 选图后：压缩到 ≤1.9MB JPEG → 上传云存储拿 fileId；照片上传需在线。 */
+    /** 选图后：压缩到 ≤1MB JPEG → 上传云存储拿 fileId；拥堵时自动退避重试并提示「正在重试」。 */
     fun attachPhoto(uri: Uri) {
         if (_timeline.value.attachingPhoto || _timeline.value.sending) return
         val app = getApplication<Application>()
         viewModelScope.launch {
-            _timeline.value = _timeline.value.copy(attachingPhoto = true)
+            _timeline.value = _timeline.value.copy(attachingPhoto = true, uploadRetrying = false)
             try {
                 val bytes = withContext(Dispatchers.IO) {
                     ImageCompressor.compressToJpeg(app, uri)
                 }
-                val fileId = repo.uploadPhoto(bytes)
+                val fileId = repo.uploadPhoto(bytes) {
+                    val cur = _timeline.value
+                    if (cur.attachingPhoto && !cur.uploadRetrying) {
+                        _timeline.value = cur.copy(uploadRetrying = true)
+                        _events.tryEmit("网络拥挤，正在重试…")
+                    }
+                }
                 _timeline.value = _timeline.value.copy(
                     attachingPhoto = false,
+                    uploadRetrying = false,
                     attachedFileId = fileId,
                     attachedPreviewUri = uri.toString()
                 )
                 _events.tryEmit("照片已上传")
             } catch (e: Throwable) {
-                _timeline.value = _timeline.value.copy(attachingPhoto = false)
+                _timeline.value = _timeline.value.copy(attachingPhoto = false, uploadRetrying = false)
                 _events.tryEmit(e.toUserMessage())
             }
         }
@@ -907,7 +920,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // 我的：头像 / 名片背景 / 对 TA 的称呼（M9）
     // ---------------------------------------------------------------------
 
-    /** 换头像或名片背景（已裁剪好的位图）：压缩 ≤1.9MB → 上传云存储 → profile 记 fileId。 */
+    /** 换头像或名片背景（已裁剪好的位图）：压缩 ≤1MB → 上传云存储 → profile 记 fileId；拥堵时自动退避重试。 */
     fun updateProfileImage(bitmap: Bitmap, avatar: Boolean) {
         val state = _profile.value
         if (state.uploadingAvatar || state.uploadingBackground) {
@@ -917,9 +930,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val app = getApplication<Application>()
         viewModelScope.launch {
             _profile.value = if (avatar) {
-                state.copy(uploadingAvatar = true, error = null)
+                state.copy(uploadingAvatar = true, uploadRetrying = false, error = null)
             } else {
-                state.copy(uploadingBackground = true, error = null)
+                state.copy(uploadingBackground = true, uploadRetrying = false, error = null)
             }
             try {
                 val bytes = withContext(Dispatchers.IO) {
@@ -929,7 +942,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         if (!bitmap.isRecycled) bitmap.recycle()
                     }
                 }
-                val fileId = repo.uploadPhoto(bytes)
+                val fileId = repo.uploadPhoto(bytes) {
+                    val cur = _profile.value
+                    if (!cur.uploadRetrying) {
+                        _profile.value = cur.copy(uploadRetrying = true)
+                        _events.tryEmit("网络拥挤，正在重试…")
+                    }
+                }
                 repo.updateProfile(
                     avatarFileId = if (avatar) fileId else null,
                     backgroundFileId = if (avatar) null else fileId
@@ -940,6 +959,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _profile.value = _profile.value.copy(
                     uploadingAvatar = false,
                     uploadingBackground = false,
+                    uploadRetrying = false,
                     error = e.toUserMessage()
                 )
                 _events.tryEmit(e.toUserMessage())
@@ -1017,19 +1037,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_whisper.value.attachingPhoto || _whisper.value.sending) return
         val app = getApplication<Application>()
         viewModelScope.launch {
-            _whisper.value = _whisper.value.copy(attachingPhoto = true, error = null)
+            _whisper.value = _whisper.value.copy(attachingPhoto = true, uploadRetrying = false, error = null)
             try {
                 val bytes = withContext(Dispatchers.IO) {
                     ImageCompressor.compressToJpeg(app, uri)
                 }
-                val fileId = repo.uploadPhoto(bytes)
+                val fileId = repo.uploadPhoto(bytes) {
+                    val cur = _whisper.value
+                    if (cur.attachingPhoto && !cur.uploadRetrying) {
+                        _whisper.value = cur.copy(uploadRetrying = true)
+                        _events.tryEmit("网络拥挤，正在重试…")
+                    }
+                }
                 _whisper.value = _whisper.value.copy(
                     attachingPhoto = false,
+                    uploadRetrying = false,
                     attachedFileId = fileId,
                     attachedPreviewUri = uri.toString()
                 )
             } catch (e: Throwable) {
-                _whisper.value = _whisper.value.copy(attachingPhoto = false)
+                _whisper.value = _whisper.value.copy(attachingPhoto = false, uploadRetrying = false)
                 _events.tryEmit(e.toUserMessage())
             }
         }

@@ -12,13 +12,15 @@ import java.io.IOException
 import kotlin.math.roundToInt
 
 /**
- * 客户端照片压缩：最长边不超过 1600px，JPEG 质量从 85 递减到 25，
- * 目标不超过 1.9MB（服务端上限 2MB，留 base64 与网关余量）。
+ * 客户端照片压缩（v4.4 收紧）：最长边不超过 1280px，JPEG 质量从 85 递减到 25，
+ * 目标不超过 1MB（服务端上限 2MB，留 base64 与网关余量，同时把上传流量压到最低）。
  * API 28+ 用 ImageDecoder（自动按 EXIF 摆正方向），26–27 用 BitmapFactory 采样兜底。
+ * 裁剪预览用 1600px（显示用，不直接上传）。
  */
 object ImageCompressor {
-    private const val MAX_DIMENSION = 1600
-    const val TARGET_MAX_BYTES = 1_900_000
+    private const val MAX_DIMENSION = 1280
+    private const val CROP_MAX_DIMENSION = 1600
+    const val TARGET_MAX_BYTES = 1_000_000
     private const val SERVER_MAX_BYTES = 2 * 1024 * 1024
 
     fun compressToJpeg(context: Context, uri: Uri): ByteArray {
@@ -32,9 +34,9 @@ object ImageCompressor {
 
     /** 给裁剪界面用的预览图：最长边不超过 1600px，EXIF 已摆正。 */
     fun decodeForCrop(context: Context, uri: Uri): Bitmap =
-        decodeScaled(context.contentResolver, uri, MAX_DIMENSION)
+        decodeScaled(context.contentResolver, uri, CROP_MAX_DIMENSION)
 
-    /** 把已经裁好的 Bitmap 压成 ≤1.9MB 的 JPEG（不回收传入的 bitmap，由调用方负责）。 */
+    /** 把已经裁好的 Bitmap 压成 ≤1MB 的 JPEG（不回收传入的 bitmap，由调用方负责）。 */
     fun compressBitmap(bitmap: Bitmap): ByteArray {
         var quality = 85
         var out = encode(bitmap, quality)

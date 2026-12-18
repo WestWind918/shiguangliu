@@ -60,7 +60,8 @@ class AppRepository(
 
     suspend fun deleteRecord(id: String) = sync.deleteRecord(id)
 
-    suspend fun uploadPhoto(jpegBytes: ByteArray): String = sync.uploadPhoto(jpegBytes)
+    suspend fun uploadPhoto(jpegBytes: ByteArray, onRetry: () -> Unit = {}): String =
+        sync.uploadPhoto(jpegBytes, onRetry)
 
     suspend fun photoDownloadUrls(fileIds: List<String>): Map<String, String> =
         sync.photoDownloadUrls(fileIds)

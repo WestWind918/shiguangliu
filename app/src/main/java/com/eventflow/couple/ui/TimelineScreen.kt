@@ -745,7 +745,11 @@ private fun InputBar(
                     enabled = !state.attachingPhoto && !state.sending
                 ) {
                     Text(
-                        text = if (state.attachingPhoto) "上传中…" else "＋照片",
+                        text = when {
+                            state.attachingPhoto && state.uploadRetrying -> "网络拥挤，重试中…"
+                            state.attachingPhoto -> "上传中…"
+                            else -> "＋照片"
+                        },
                         style = MaterialTheme.typography.labelMedium
                     )
                 }

@@ -132,7 +132,7 @@ private fun rememberNowTick(): Long {
 /**
  * 「我的」页（M9，v2.6 改版）：封面名片占上半屏并顶到状态栏，
  * 头像 / 背景先框选裁剪再上传；「对 TA 的称呼」（仅自己可见）+ 导出 / 退出；
- * 悄悄话收成右下角悬浮信封按钮，对方写了还没拆时在信封右上角挂一颗红心。
+ * 悄悄话收成右下角悬浮信封按钮，对方写了还没看过时在信封右上角挂一颗红心（点进去查看一次即消失）。
  */
 @Composable
 fun ProfileScreen(
@@ -178,7 +178,9 @@ fun ProfileScreen(
     val myUid = session.uid
     val me = profiles.firstOrNull { it.uid == myUid }
     val partnerNickname = session.partnerNickname
-    val unopenedIncoming = whispers.count { it.authorUid != myUid && !it.opened && !it.deleted }
+    // 本地记录已点进看过的来信 id：只要点进悄悄话查看一次，信封右上角红心即消失（不必等拆封）
+    var seenWhisperIds by remember { mutableStateOf(UiPrefs.seenWhisperIds(context)) }
+    val unopenedIncoming = whispers.count { it.authorUid != myUid && !it.deleted && it.id !in seenWhisperIds }
 
     var showWhispers by rememberSaveable { mutableStateOf(false) }
     var showWriting by rememberSaveable { mutableStateOf(false) }
@@ -377,6 +379,7 @@ fun ProfileScreen(
                                 if (uploadingAny || !hasAvatar || !hasBackground) {
                                     Text(
                                         text = when {
+                                            profileState.uploadRetrying -> "网络拥挤，重试中…"
                                             profileState.uploadingAvatar -> "头像上传中…"
                                             profileState.uploadingBackground -> "名片背景上传中…"
                                             else -> "点头像或背景，换一张"
@@ -558,7 +561,7 @@ fun ProfileScreen(
                 }
             }
 
-            // 悄悄话入口：右下角悬浮信封；对方写了还没拆时右上角挂红心
+            // 悄悄话入口：右下角悬浮信封；对方写了还没看过时右上角挂红心，点进去看一次即消失
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
@@ -566,6 +569,12 @@ fun ProfileScreen(
             ) {
                 Surface(
                     onClick = {
+                        // 点进查看一次即视为已查看：清掉信封红心（未到拆封时间的也清）
+                        val incomingIds = whispers.filter { it.authorUid != myUid }.map { it.id }
+                        if (incomingIds.isNotEmpty()) {
+                            UiPrefs.markWhispersSeen(context, incomingIds)
+                            seenWhisperIds = seenWhisperIds + incomingIds
+                        }
                         showWhispers = true
                         showWriting = false
                         onRefreshWhispers()
@@ -1211,7 +1220,11 @@ private fun WhisperWriteForm(
         } else {
             TextButton(onClick = onPickPhoto, enabled = !state.attachingPhoto && !state.sending) {
                 Text(
-                    text = if (state.attachingPhoto) "照片上传中…" else "＋ 添加一张照片（可选）",
+                    text = when {
+                        state.attachingPhoto && state.uploadRetrying -> "网络拥挤，重试中…"
+                        state.attachingPhoto -> "照片上传中…"
+                        else -> "＋ 添加一张照片（可选）"
+                    },
                     style = MaterialTheme.typography.labelMedium
                 )
             }
