@@ -5,14 +5,18 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,6 +38,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -43,6 +48,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -61,12 +67,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -74,6 +82,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.eventflow.couple.R
 import com.eventflow.couple.data.db.CommentEntity
 import com.eventflow.couple.data.db.CommentKind
 import com.eventflow.couple.data.db.MemberProfileEntity
@@ -109,6 +118,7 @@ fun TimelineScreen(
     onSend: () -> Unit,
     onPickPhoto: (Uri) -> Unit,
     onRemovePhoto: () -> Unit,
+    onToggleComposer: () -> Unit,
     onPhotosNeeded: (List<String>) -> Unit,
     onPhotoExpired: (String) -> Unit,
     onEditRecord: (RecordEntity) -> Unit,
@@ -235,8 +245,8 @@ fun TimelineScreen(
             ) {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     item(key = "header") {
                         Text(
@@ -302,7 +312,8 @@ fun TimelineScreen(
                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                 )
             },
-            onRemovePhoto = onRemovePhoto
+            onRemovePhoto = onRemovePhoto,
+            onToggle = onToggleComposer
         )
     }
 
@@ -410,7 +421,7 @@ fun TimelineScreen(
         )
     }
 
-    // v4.5 评论底部面板：帖子列表只露最近 2 条，完整列表与输入框在这里
+    // v4.5 评论底部面板：帖子上只露最新 1 条，完整列表与输入框在这里
     val commentTarget = state.commentRecordId?.let { id -> records.firstOrNull { it.id == id } }
     if (commentTarget != null) {
         CommentSheet(
@@ -601,7 +612,6 @@ private fun RecordCard(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val haptic = LocalHapticFeedback.current
     val photoIds = remember(record.photoFileIdsJson) { parsePhotoIds(record.photoFileIdsJson) }
     val canRespond = record.syncState == RecordSyncState.SYNCED
     val textComments = remember(comments) { comments.filter { it.kind == CommentKind.TEXT && !it.deleted && it.content.isNotEmpty() } }
@@ -613,24 +623,15 @@ private fun RecordCard(
             if (count > 0) emoji to count else null
         }
     }
-    // 长按整张卡片（或点右下角「☺ 表情」）展开 6×2 表情条，选一个即提交并收起
+    // 点右下角「☺ 表情」展开 6×2 表情条，选一个即提交并收起（v4.6 去掉长按）
     var reactionBarOpen by remember(record.id) { mutableStateOf(false) }
     Card(
-        modifier = modifier
-            .fillMaxWidth()
-            .pointerInput(record.id, canRespond) {
-                if (canRespond) {
-                    detectTapGestures(onLongPress = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        reactionBarOpen = !reactionBarOpen
-                    })
-                }
-            },
-        shape = RoundedCornerShape(20.dp),
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(modifier = Modifier.padding(12.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -642,7 +643,7 @@ private fun RecordCard(
                         fileId = avatarFileId,
                         photoUrls = photoUrls,
                         isMine = isMine,
-                        size = 28.dp,
+                        size = 24.dp,
                         onPhotoExpired = onPhotoExpired
                     )
                     Spacer(Modifier.size(6.dp))
@@ -653,10 +654,10 @@ private fun RecordCard(
                         color = if (isMine) MaterialTheme.colorScheme.primary
                         else MaterialTheme.colorScheme.tertiary
                     )
-                    Spacer(Modifier.size(8.dp))
+                    Spacer(Modifier.size(6.dp))
                     Text(
                         text = record.date.replace("-", "."),
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -667,7 +668,7 @@ private fun RecordCard(
                     ) {
                         Text(
                             text = record.mood,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer
                         )
@@ -675,16 +676,15 @@ private fun RecordCard(
                 }
             }
             if (record.content.isNotEmpty()) {
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(7.dp))
                 Text(
                     text = record.content,
-                    style = MaterialTheme.typography.bodyLarge,
-                    lineHeight = 25.sp,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, lineHeight = 21.sp),
                     color = MaterialTheme.colorScheme.onSurface
                 )
             }
             if (photoIds.isNotEmpty()) {
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(8.dp))
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -732,18 +732,18 @@ private fun RecordCard(
                     }
                 }
             }
-            // v4.5 轻回应：已有的表情汇总 +「表情 / 评论 N」入口 + 长按展开的表情条 + 评论摘录
+            // v4.5 轻回应：已有的表情汇总 +「表情 / 评论 N」入口 + 点开的表情条 + 评论摘录
             if (canRespond) {
-                Spacer(Modifier.height(12.dp))
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
                 Spacer(Modifier.height(8.dp))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                Spacer(Modifier.height(6.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
                         modifier = Modifier.weight(1f),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         reactionGroups.forEach { (emoji, count) ->
@@ -757,7 +757,7 @@ private fun RecordCard(
                                     .clickable(enabled = !reacting) { onToggleEmoji(emoji) }
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(text = emoji, fontSize = 13.sp)
@@ -795,7 +795,7 @@ private fun RecordCard(
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 8.dp),
+                            .padding(top = 6.dp),
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
                     ) {
@@ -832,18 +832,26 @@ private fun RecordCard(
                     }
                 }
                 if (textComments.isNotEmpty()) {
-                    val shown = if (textComments.size > 3) textComments.takeLast(2) else textComments
-                    Spacer(Modifier.height(8.dp))
+                    // v4.6 卡片上只露最新 1 条评论，减少占高；更多走「查看全部」
+                    val latest = textComments.last()
+                    Spacer(Modifier.height(6.dp))
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f)
                     ) {
                         Column(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
-                            if (textComments.size > 3) {
+                            CommentLine(
+                                comment = latest,
+                                isMine = latest.authorUid == myUid,
+                                partnerNickname = partnerNickname,
+                                deleting = deletingCommentId == latest.id,
+                                onDelete = { onDeleteComment(latest.id) }
+                            )
+                            if (textComments.size > 1) {
                                 Text(
                                     text = "查看全部 ${textComments.size} 条评论",
                                     style = MaterialTheme.typography.labelSmall,
@@ -851,21 +859,12 @@ private fun RecordCard(
                                     modifier = Modifier.clickable(onClick = onOpenComments)
                                 )
                             }
-                            shown.forEach { comment ->
-                                CommentLine(
-                                    comment = comment,
-                                    isMine = comment.authorUid == myUid,
-                                    partnerNickname = partnerNickname,
-                                    deleting = deletingCommentId == comment.id,
-                                    onDelete = { onDeleteComment(comment.id) }
-                                )
-                            }
                         }
                     }
                 }
             }
             if (record.updatedAt > 0 || record.syncState != RecordSyncState.SYNCED) {
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(6.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -929,7 +928,7 @@ private fun ReactionPill(text: String, highlighted: Boolean, onClick: () -> Unit
     ) {
         Text(
             text = text,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
             style = MaterialTheme.typography.labelSmall,
             color = if (highlighted) MaterialTheme.colorScheme.onPrimaryContainer
             else MaterialTheme.colorScheme.onSurfaceVariant
@@ -1102,22 +1101,21 @@ private fun CommentSheet(
             }
             Spacer(Modifier.height(4.dp))
             Row(verticalAlignment = Alignment.Bottom) {
-                OutlinedTextField(
+                CompactInputField(
                     value = draft,
                     onValueChange = onDraftChange,
+                    placeholder = "说点什么…",
                     modifier = Modifier.weight(1f),
-                    placeholder = { Text("说点什么…", style = MaterialTheme.typography.bodyMedium) },
                     maxLines = 3,
-                    enabled = !sending,
-                    shape = RoundedCornerShape(18.dp),
-                    textStyle = MaterialTheme.typography.bodyMedium
+                    enabled = !sending
                 )
                 Spacer(Modifier.size(8.dp))
                 Button(
                     onClick = onSend,
                     enabled = draft.isNotBlank() && !sending,
-                    modifier = Modifier.height(54.dp),
-                    shape = RoundedCornerShape(18.dp)
+                    modifier = Modifier.height(46.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    contentPadding = PaddingValues(horizontal = 18.dp)
                 ) {
                     if (sending) {
                         CircularProgressIndicator(
@@ -1142,114 +1140,269 @@ private fun InputBar(
     onMoodSelect: (String) -> Unit,
     onSend: () -> Unit,
     onPickPhotoClick: () -> Unit,
-    onRemovePhoto: () -> Unit
+    onRemovePhoto: () -> Unit,
+    onToggle: () -> Unit
 ) {
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val arrowRotation by animateFloatAsState(
+        targetValue = if (state.composerOpen) 180f else 0f,
+        animationSpec = tween(durationMillis = 220),
+        label = "composerArrow"
+    )
+    val collapsed = !state.composerOpen
+    val handleText = when {
+        collapsed && state.attachingPhoto && state.uploadRetrying -> "网络拥挤，重试中…"
+        collapsed && state.attachingPhoto -> "上传中…"
+        collapsed && state.sending -> "记录中…"
+        else -> null
+    }
     Surface(
         color = MaterialTheme.colorScheme.surface,
-        shadowElevation = 8.dp
+        shadowElevation = 8.dp,
+        shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp)
-        ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // v4.6 通栏把手：收起时只露这一条「向上箭头」，点一下展开、再点收回
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(36.dp)
+                    .clickable {
+                        if (state.composerOpen) {
+                            focusManager.clearFocus()
+                            keyboard?.hide()
+                        }
+                        onToggle()
+                    }
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // 情绪标签保留可换行（FlowRow），窄屏不裁切
-                FlowRow(
-                    modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    MOODS.forEach { mood ->
-                        val selected = state.mood == mood
-                        FilterChip(
-                            selected = selected,
-                            onClick = { onMoodSelect(mood) },
-                            label = { Text(mood, style = MaterialTheme.typography.labelMedium) },
-                            shape = RoundedCornerShape(50),
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        )
-                    }
-                }
-                TextButton(
-                    onClick = onPickPhotoClick,
-                    enabled = !state.attachingPhoto && !state.sending
-                ) {
+                if (handleText != null) {
                     Text(
-                        text = when {
-                            state.attachingPhoto && state.uploadRetrying -> "网络拥挤，重试中…"
-                            state.attachingPhoto -> "上传中…"
-                            else -> "＋照片"
-                        },
-                        style = MaterialTheme.typography.labelMedium
+                        text = handleText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    Spacer(Modifier.size(6.dp))
+                } else if (collapsed && (state.draft.isNotBlank() || state.attachedFileId != null)) {
+                    // 收起时还有未发送的草稿 / 已加照片：给个主色小圆点提示
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary)
+                    )
+                    Spacer(Modifier.size(6.dp))
                 }
+                Icon(
+                    painter = painterResource(R.drawable.ic_chevron_up),
+                    contentDescription = if (state.composerOpen) "收起记录框" else "展开记录框",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .size(22.dp)
+                        .rotate(arrowRotation)
+                )
             }
-            if (state.attachedFileId != null) {
-                Row(
+            AnimatedVisibility(
+                visible = state.composerOpen,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically()
+            ) {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(start = 16.dp, end = 16.dp, bottom = 10.dp)
                 ) {
-                    state.attachedPreviewUri?.let { uri ->
-                        AsyncImage(
-                            model = uri,
-                            contentDescription = "待发送照片",
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        // 情绪标签收成小胶囊，窄屏可换行（FlowRow）
+                        FlowRow(
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            MOODS.forEach { mood ->
+                                MoodPill(
+                                    text = mood,
+                                    selected = state.mood == mood,
+                                    onClick = { onMoodSelect(mood) }
+                                )
+                            }
+                        }
+                        PhotoPill(
+                            text = when {
+                                state.attachingPhoto && state.uploadRetrying -> "网络拥挤，重试中…"
+                                state.attachingPhoto -> "上传中…"
+                                else -> "＋照片"
+                            },
+                            enabled = !state.attachingPhoto && !state.sending,
+                            onClick = onPickPhotoClick
+                        )
+                    }
+                    if (state.attachedFileId != null) {
+                        Row(
                             modifier = Modifier
-                                .size(44.dp)
-                                .clip(RoundedCornerShape(10.dp)),
-                            contentScale = ContentScale.Crop
+                                .fillMaxWidth()
+                                .padding(top = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            state.attachedPreviewUri?.let { uri ->
+                                AsyncImage(
+                                    model = uri,
+                                    contentDescription = "待发送照片",
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(RoundedCornerShape(8.dp)),
+                                    contentScale = ContentScale.Crop
+                                )
+                                Spacer(Modifier.size(8.dp))
+                            }
+                            Text(
+                                text = "照片已添加，发送时一起记下",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = onRemovePhoto,
+                                enabled = !state.sending,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier.height(28.dp)
+                            ) {
+                                Text("移除", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        CompactInputField(
+                            value = state.draft,
+                            onValueChange = onDraftChange,
+                            placeholder = "此刻想记住什么…",
+                            modifier = Modifier.weight(1f),
+                            maxLines = 3,
+                            enabled = !state.sending
                         )
                         Spacer(Modifier.size(8.dp))
-                    }
-                    Text(
-                        text = "照片已添加，发送时一起记下",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f)
-                    )
-                    TextButton(onClick = onRemovePhoto, enabled = !state.sending) {
-                        Text("移除", style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-            }
-            Spacer(Modifier.height(6.dp))
-            Row(verticalAlignment = Alignment.Bottom) {
-                OutlinedTextField(
-                    value = state.draft,
-                    onValueChange = onDraftChange,
-                    modifier = Modifier.weight(1f),
-                    placeholder = { Text("此刻想记住什么…") },
-                    maxLines = 4,
-                    shape = RoundedCornerShape(18.dp),
-                    textStyle = MaterialTheme.typography.bodyMedium
-                )
-                Spacer(Modifier.size(8.dp))
-                Button(
-                    onClick = onSend,
-                    enabled = (state.draft.isNotBlank() || state.attachedFileId != null) && !state.sending,
-                    modifier = Modifier.height(54.dp),
-                    shape = RoundedCornerShape(18.dp)
-                ) {
-                    if (state.sending) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            strokeWidth = 2.dp
-                        )
-                    } else {
-                        Text("记录")
+                        Button(
+                            onClick = onSend,
+                            enabled = (state.draft.isNotBlank() || state.attachedFileId != null) && !state.sending,
+                            modifier = Modifier.height(46.dp),
+                            shape = RoundedCornerShape(16.dp),
+                            contentPadding = PaddingValues(horizontal = 18.dp)
+                        ) {
+                            if (state.sending) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Text("记录")
+                            }
+                        }
                     }
                 }
             }
         }
     }
+}
+
+/** 记录栏的情绪小胶囊（v4.6 紧凑版，替代 Material FilterChip 的多余留白）。 */
+@Composable
+private fun MoodPill(text: String, selected: Boolean, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(50)
+    Surface(
+        shape = shape,
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer
+        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        modifier = Modifier
+            .clip(shape)
+            .clickable(onClick = onClick)
+    ) {
+        Text(
+            text = text,
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 4.dp),
+            style = MaterialTheme.typography.labelSmall,
+            color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
+            else MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+/** 记录栏的照片入口小胶囊（保留「上传中… / 网络拥挤，重试中…」状态文案）。 */
+@Composable
+private fun PhotoPill(text: String, enabled: Boolean, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(50)
+    Surface(
+        shape = shape,
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = if (enabled) 0.75f else 0.4f),
+        modifier = Modifier
+            .clip(shape)
+            .clickable(enabled = enabled, onClick = onClick)
+    ) {
+        Text(
+            text = text,
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 4.dp),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = if (enabled) 1f else 0.6f)
+        )
+    }
+}
+
+/** 紧凑输入框（v4.6）：最小高度 44dp、最多 maxLines 行自动长高，聚焦时描边变主色。 */
+@Composable
+private fun CompactInputField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    maxLines: Int = 3,
+    enabled: Boolean = true
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val shape = RoundedCornerShape(15.dp)
+    BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        enabled = enabled,
+        maxLines = maxLines,
+        textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+        interactionSource = interactionSource,
+        modifier = modifier,
+        decorationBox = { innerTextField ->
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 44.dp)
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.32f), shape)
+                    .border(
+                        width = 1.dp,
+                        color = if (focused) MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
+                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                        shape = shape
+                    )
+                    .padding(horizontal = 13.dp, vertical = 10.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                if (value.isEmpty()) {
+                    Text(
+                        text = placeholder,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                innerTextField()
+            }
+        }
+    )
 }
 
 private fun formatTime(millis: Long): String {

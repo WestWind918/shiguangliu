@@ -195,6 +195,7 @@ private fun AppRoot(
                     onLogout = vm::logout,
                     onPickPhoto = vm::attachPhoto,
                     onRemovePhoto = vm::removeAttachedPhoto,
+                    onToggleComposer = vm::toggleComposer,
                     onPhotosNeeded = vm::requestPhotoUrls,
                     onPhotoExpired = vm::refreshPhotoUrl,
                     onEditRecord = vm::startEditRecord,

@@ -91,6 +91,8 @@ data class TimelineUiState(
     val attachedPreviewUri: String? = null,
     val draft: String = "",
     val mood: String = "",
+    /** 底部记录编辑区是否展开（v4.6：默认收起，只露一条向上箭头把手，点开点收） */
+    val composerOpen: Boolean = false,
     /** 正在编辑的记录（仅自己的记录可编辑/删除）；为空表示没有打开编辑框 */
     val editingId: String? = null,
     val editDraft: String = "",
@@ -501,6 +503,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _timeline.value = _timeline.value.copy(draft = value)
     }
 
+    /** v4.6 展开收起底部记录编辑区；草稿/照片/情绪都在 VM 里，收起不丢 */
+    fun toggleComposer() {
+        val state = _timeline.value
+        _timeline.value = state.copy(composerOpen = !state.composerOpen)
+    }
+
     fun selectMood(mood: String) {
         _timeline.value = _timeline.value.copy(
             mood = if (_timeline.value.mood == mood) "" else mood
@@ -524,7 +532,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         mood = "",
                         attachedFileId = null,
                         attachedPreviewUri = null,
-                        offlineNotice = null
+                        offlineNotice = null,
+                        composerOpen = false
                     )
                     _events.tryEmit("已记下这一刻")
                 } else {
@@ -533,7 +542,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         draft = "",
                         mood = "",
                         attachedFileId = null,
-                        attachedPreviewUri = null
+                        attachedPreviewUri = null,
+                        composerOpen = false
                     )
                     _events.tryEmit("网络不可用，已存为待同步草稿")
                 }
