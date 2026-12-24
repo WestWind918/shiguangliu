@@ -1,7 +1,7 @@
 # 时光流（Event Flow）
 
 一个给两个人用的私密记录 App：Android 原生客户端 + 腾讯云 CloudBase（Serverless）。
-个人独立开发，已上线自用。当前版本 `0.5.6`（versionCode `12`），两台真机完整验收过。
+个人独立开发，已上线自用。当前版本 `0.5.7`（versionCode `13`）。
 
 ## 功能
 
@@ -24,7 +24,7 @@
 | 后台任务 | WorkManager（本地纪念日提醒）、前台每 60 秒自动刷新（只在界面可见时） |
 | 后端 | 腾讯云 CloudBase：单个 Node.js 18 HTTP 云函数 `api`（约 1400 行）、NoSQL 文档数据库（8 个集合：`couples` / `members` / `invites` / `records` / `anniversaries` / `photos` / `whispers` / `checkins`）、云存储 COS（私有读） |
 | 认证与安全 | CloudBase 邮箱验证码登录；云函数用 `/auth/v1/certs` 公钥验签 JWT，只认 `sub` 作为用户 ID；集合权限全部关闭，读写只走云函数 |
-| 测试与工具 | JUnit 4（69 条 JVM 单测，覆盖日期、纪念日、里程碑、星空、小人规则、上传重试等纯逻辑）；Python 导出包校验/还原脚本 |
+| 测试与工具 | JUnit 4（72 条 JVM 单测，覆盖日期、纪念日、里程碑、星空、小人规则、上传重试、帖子回应规则等纯逻辑）；Python 导出包校验/还原脚本 |
 
 ## 架构
 
@@ -94,7 +94,7 @@ python tools/verify_export_package.py <导出的.zip> --restore-dir ./restored
 
 ### 测试与发布
 
-- 日期计算、纪念日规则、里程碑、星空排布、小人动作规则、上传重试等纯逻辑都在 `domain/` 下，并有对应 JUnit 测试：`./gradlew :app:testDebugUnitTest`（69 条）。
+- 日期计算、纪念日规则、里程碑、星空排布、小人动作规则、上传重试等纯逻辑都在 `domain/` 下，并有对应 JUnit 测试：`./gradlew :app:testDebugUnitTest`（72 条）。
 - 发布包用固定 keystore 签名，签名配置从 `local.properties` 读取，keystore 文件和密码不进仓库；每次发版递增 `versionCode`，老用户可以直接覆盖安装，登录状态和数据都保留。
 - 每次功能改动都在两台真机上安装验收，再提交 Git。
 
@@ -146,6 +146,6 @@ Event_Flow/
 
 ## 版本记录
 
-- 当前 `0.5.6` / versionCode 12：悄悄话红心改为点进查看即消；照片上传串行 + 退避重试；图片压缩收紧到 1280px / 1MB。
+- 当前 `0.5.7` / versionCode 13：时间线帖子轻回应（长按 12 个表情 + 50 字评论）；上一版为悄悄话红心点进即消、照片上传串行与退避重试、图片压缩收紧到 1280px / 1MB。
 - 更早的版本（从 0.2.0 到 0.5.5）和每次验收记录见 [`开发方案.md`](开发方案.md)。
 - 项目约定和不能违反的规则见 [`AGENTS.md`](AGENTS.md)。
