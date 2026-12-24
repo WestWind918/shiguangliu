@@ -10,6 +10,8 @@ import com.eventflow.couple.data.db.AnniversaryKind
 import com.eventflow.couple.data.db.BirthdayFor
 import com.eventflow.couple.data.db.CheckinEntity
 import com.eventflow.couple.data.db.AppDatabase
+import com.eventflow.couple.data.db.CommentEntity
+import com.eventflow.couple.data.db.CommentKind
 import com.eventflow.couple.data.db.MemberProfileEntity
 import com.eventflow.couple.data.db.RecordEntity
 import com.eventflow.couple.data.db.RecordSyncState
@@ -113,12 +115,86 @@ class SyncManager(
                 if (entity.id.isNotEmpty()) add(entity)
             }
         }
+        // v4.5：轻回应（表情 + 评论）随 time-line 一起下发，服务端已过滤软删除
+        val commentArray = data.optJSONArray("comments")
+        val comments = buildList {
+            if (commentArray != null) {
+                for (i in 0 until commentArray.length()) {
+                    val item = commentArray.optJSONObject(i) ?: continue
+                    val entity = item.toCommentEntity() ?: continue
+                    if (entity.coupleId == coupleId && !entity.deleted) add(entity)
+                }
+            }
+        }
         db.withTransaction {
             // 只替换已上云的记录，本地还没同步的草稿必须保留（M5 离线草稿）
             dao.deleteSyncedRecords()
             if (records.isNotEmpty()) dao.upsertRecords(records)
+            dao.clearComments()
+            if (comments.isNotEmpty()) dao.upsertComments(comments)
         }
         updateSession { it.copy(coupleId = coupleId, bootstrapped = true) }
+    }
+
+    // ---------------------------------------------------------------------
+    // v4.5 帖子轻回应：长按表情 + 文字评论（仅在线，不入离线草稿队列）
+    // ---------------------------------------------------------------------
+
+    /**
+     * 点一个表情：服务端按「一人一帖一个」切换（同表情取消、不同表情直接换），
+     * 本地同步落地：取消则删掉本地那条，其余用服务端返回覆盖。
+     * @return 操作结果（"removed" / "added" / "switched"）
+     */
+    suspend fun toggleEmoji(recordId: String, emoji: String): String {
+        val session = dao.getSession()
+            ?: throw ApiException(401, "UNAUTHENTICATED", "请先登录")
+        val coupleId = session.coupleId
+            ?: throw ApiException(403, "NO_COUPLE", "还没有加入情侣空间")
+        val data = api.post(
+            "/comments",
+            JSONObject()
+                .put("recordId", recordId)
+                .put("kind", CommentKind.EMOJI)
+                .put("emoji", emoji)
+        )
+        val action = data.str("action")
+        if (action == "removed") {
+            dao.deleteComment("${recordId}_${session.uid}")
+        } else {
+            val entity = data.optJSONObject("comment")?.toCommentEntity()
+                ?.copy(coupleId = coupleId)
+                ?: throw IllegalStateException("服务端返回数据异常")
+            dao.upsertComment(entity)
+        }
+        return action
+    }
+
+    /** 发一条评论（≤50 字）：客户端 UUID 幂等；失败直接抛出，由界面保留输入内容。 */
+    suspend fun addComment(recordId: String, content: String): CommentEntity {
+        val session = dao.getSession()
+            ?: throw ApiException(401, "UNAUTHENTICATED", "请先登录")
+        val coupleId = session.coupleId
+            ?: throw ApiException(403, "NO_COUPLE", "还没有加入情侣空间")
+        val id = UUID.randomUUID().toString()
+        val data = api.post(
+            "/comments",
+            JSONObject()
+                .put("id", id)
+                .put("recordId", recordId)
+                .put("kind", CommentKind.TEXT)
+                .put("content", content)
+        )
+        val entity = data.optJSONObject("comment")?.toCommentEntity()
+            ?.copy(coupleId = coupleId)
+            ?: throw IllegalStateException("服务端返回数据异常")
+        dao.upsertComment(entity)
+        return entity
+    }
+
+    /** 删除自己的评论 / 表情回应（服务端软删，本地直接移除，避免残留）。 */
+    suspend fun deleteComment(id: String) {
+        api.post("/comments/delete", JSONObject().put("id", id))
+        dao.deleteComment(id)
     }
 
     /** 全量刷新纪念日并替换本地缓存（服务端已过滤软删除，本地仍只展示 deleted = 0）。 */
@@ -618,6 +694,24 @@ private fun JSONObject.toCheckinEntity(coupleId: String): CheckinEntity? {
         uid = uid,
         date = date,
         createdAt = optLong("createdAt", 0L)
+    )
+}
+
+private fun JSONObject.toCommentEntity(): CommentEntity? {
+    val id = str("_id").ifEmpty { str("id") }
+    if (id.isEmpty()) return null
+    return CommentEntity(
+        id = id,
+        coupleId = str("coupleId"),
+        recordId = str("recordId"),
+        authorUid = str("authorUid"),
+        kind = if (str("kind") == CommentKind.EMOJI) CommentKind.EMOJI else CommentKind.TEXT,
+        emoji = str("emoji"),
+        content = str("content"),
+        createdAt = optLong("createdAt", 0L),
+        updatedAt = optLong("updatedAt", 0L),
+        deleted = optBoolean("deleted", false),
+        deletedAt = if (!has("deletedAt") || isNull("deletedAt")) null else optLong("deletedAt", 0L)
     )
 }
 

@@ -4,8 +4,14 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,6 +24,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -25,6 +32,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -36,11 +44,13 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -50,9 +60,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -60,11 +74,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.eventflow.couple.data.db.CommentEntity
+import com.eventflow.couple.data.db.CommentKind
 import com.eventflow.couple.data.db.MemberProfileEntity
 import com.eventflow.couple.data.db.RecordEntity
 import com.eventflow.couple.data.db.RecordSyncState
 import com.eventflow.couple.data.db.SessionEntity
 import com.eventflow.couple.domain.OnThisDay
+import com.eventflow.couple.domain.Reactions
 import com.eventflow.couple.sync.parsePhotoIds
 import java.time.Instant
 import java.time.ZoneId
@@ -80,6 +97,7 @@ fun TimelineScreen(
     session: SessionEntity,
     records: List<RecordEntity>,
     profiles: List<MemberProfileEntity>,
+    comments: List<CommentEntity>,
     partnerNickname: String,
     state: TimelineUiState,
     pendingCount: Int,
@@ -98,9 +116,18 @@ fun TimelineScreen(
     onUpdateEditMood: (String) -> Unit,
     onSaveEditRecord: () -> Unit,
     onCancelEditRecord: () -> Unit,
-    onDeleteRecord: (String) -> Unit
+    onDeleteRecord: (String) -> Unit,
+    onToggleEmoji: (RecordEntity, String) -> Unit,
+    onOpenComments: (RecordEntity) -> Unit,
+    onCommentDraftChange: (String) -> Unit,
+    onSendComment: () -> Unit,
+    onCloseComments: () -> Unit,
+    onDeleteComment: (String) -> Unit
 ) {
     val profileByUid = remember(profiles) { profiles.associateBy { it.uid } }
+    val commentsByRecord = remember(comments) {
+        comments.filter { !it.deleted }.sortedBy { it.createdAt }.groupBy { it.recordId }
+    }
     var pendingDelete by remember { mutableStateOf<RecordEntity?>(null) }
     // 点击记录照片 / 那年今日缩略图后全屏查看
     var viewerPhoto by remember { mutableStateOf<String?>(null) }
@@ -242,14 +269,22 @@ fun TimelineScreen(
                             RecordCard(
                                 record = record,
                                 isMine = mine,
+                                myUid = session.uid,
                                 authorName = if (mine) "我" else partnerNickname.ifBlank { "TA" },
+                                partnerNickname = partnerNickname,
                                 avatarFileId = profileByUid[record.authorUid]?.avatarFileId.orEmpty(),
                                 photoUrls = photoUrls,
+                                comments = commentsByRecord[record.id].orEmpty(),
+                                reacting = state.reactingRecordId == record.id,
+                                deletingCommentId = state.deletingCommentId,
                                 onPhotoExpired = onPhotoExpired,
                                 onOpenPhoto = { viewerPhoto = it },
                                 deleting = state.deletingRecordId == record.id,
                                 onEdit = { onEditRecord(record) },
                                 onDeleteRequest = { pendingDelete = record },
+                                onToggleEmoji = { emoji -> onToggleEmoji(record, emoji) },
+                                onOpenComments = { onOpenComments(record) },
+                                onDeleteComment = onDeleteComment,
                                 modifier = Modifier.animateItem()
                             )
                         }
@@ -372,6 +407,26 @@ fun TimelineScreen(
             url = photoUrls[photoId],
             onDismiss = { viewerPhoto = null },
             onPhotoExpired = onPhotoExpired
+        )
+    }
+
+    // v4.5 评论底部面板：帖子列表只露最近 2 条，完整列表与输入框在这里
+    val commentTarget = state.commentRecordId?.let { id -> records.firstOrNull { it.id == id } }
+    if (commentTarget != null) {
+        CommentSheet(
+            record = commentTarget,
+            recordMine = commentTarget.authorUid == session.uid,
+            partnerNickname = partnerNickname,
+            comments = commentsByRecord[commentTarget.id].orEmpty(),
+            myUid = session.uid,
+            draft = state.commentDraft,
+            sending = state.commentSending,
+            error = state.commentError,
+            deletingId = state.deletingCommentId,
+            onDraftChange = onCommentDraftChange,
+            onSend = onSendComment,
+            onDelete = onDeleteComment,
+            onDismiss = onCloseComments
         )
     }
 }
@@ -522,24 +577,55 @@ private fun EmptyTimeline(modifier: Modifier = Modifier) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RecordCard(
     record: RecordEntity,
     isMine: Boolean,
+    myUid: String,
     authorName: String,
+    partnerNickname: String,
     avatarFileId: String,
     photoUrls: Map<String, String>,
+    comments: List<CommentEntity>,
+    reacting: Boolean,
+    deletingCommentId: String?,
     onPhotoExpired: (String) -> Unit,
     onOpenPhoto: (String) -> Unit,
     deleting: Boolean,
     onEdit: () -> Unit,
     onDeleteRequest: () -> Unit,
+    onToggleEmoji: (String) -> Unit,
+    onOpenComments: () -> Unit,
+    onDeleteComment: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val photoIds = remember(record.photoFileIdsJson) { parsePhotoIds(record.photoFileIdsJson) }
+    val canRespond = record.syncState == RecordSyncState.SYNCED
+    val textComments = remember(comments) { comments.filter { it.kind == CommentKind.TEXT && !it.deleted && it.content.isNotEmpty() } }
+    val emojiComments = remember(comments) { comments.filter { it.kind == CommentKind.EMOJI && !it.deleted && it.emoji.isNotEmpty() } }
+    val myEmoji = emojiComments.firstOrNull { it.authorUid == myUid }?.emoji
+    val reactionGroups = remember(emojiComments) {
+        Reactions.EMOJIS.mapNotNull { emoji ->
+            val count = emojiComments.count { it.emoji == emoji }
+            if (count > 0) emoji to count else null
+        }
+    }
+    // 长按整张卡片（或点右下角「☺ 表情」）展开 6×2 表情条，选一个即提交并收起
+    var reactionBarOpen by remember(record.id) { mutableStateOf(false) }
     Card(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .pointerInput(record.id, canRespond) {
+                if (canRespond) {
+                    detectTapGestures(onLongPress = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        reactionBarOpen = !reactionBarOpen
+                    })
+                }
+            },
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
@@ -646,6 +732,138 @@ private fun RecordCard(
                     }
                 }
             }
+            // v4.5 轻回应：已有的表情汇总 +「表情 / 评论 N」入口 + 长按展开的表情条 + 评论摘录
+            if (canRespond) {
+                Spacer(Modifier.height(12.dp))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        reactionGroups.forEach { (emoji, count) ->
+                            val mine = myEmoji == emoji
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = if (mine) MaterialTheme.colorScheme.primaryContainer
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable(enabled = !reacting) { onToggleEmoji(emoji) }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(text = emoji, fontSize = 13.sp)
+                                    if (count > 1) {
+                                        Spacer(Modifier.size(3.dp))
+                                        Text(
+                                            text = count.toString(),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (mine) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (mine) MaterialTheme.colorScheme.onPrimaryContainer
+                                            else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    ReactionPill(
+                        text = "☺ 表情",
+                        highlighted = reactionBarOpen,
+                        onClick = { if (!reacting) reactionBarOpen = !reactionBarOpen }
+                    )
+                    Spacer(Modifier.size(8.dp))
+                    ReactionPill(
+                        text = if (textComments.isNotEmpty()) "评论 ${textComments.size}" else "评论",
+                        highlighted = false,
+                        onClick = onOpenComments
+                    )
+                }
+                AnimatedVisibility(
+                    visible = reactionBarOpen,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
+                ) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp)) {
+                            Reactions.EMOJIS.chunked(6).forEachIndexed { index, rowEmojis ->
+                                if (index > 0) Spacer(Modifier.height(4.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceEvenly,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    rowEmojis.forEach { emoji ->
+                                        val selected = myEmoji == emoji
+                                        Box(
+                                            modifier = Modifier
+                                                .size(42.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    if (selected) MaterialTheme.colorScheme.primaryContainer
+                                                    else Color.Transparent
+                                                )
+                                                .clickable(enabled = !reacting) {
+                                                    onToggleEmoji(emoji)
+                                                    reactionBarOpen = false
+                                                },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(text = emoji, fontSize = 22.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (textComments.isNotEmpty()) {
+                    val shown = if (textComments.size > 3) textComments.takeLast(2) else textComments
+                    Spacer(Modifier.height(8.dp))
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            if (textComments.size > 3) {
+                                Text(
+                                    text = "查看全部 ${textComments.size} 条评论",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.clickable(onClick = onOpenComments)
+                                )
+                            }
+                            shown.forEach { comment ->
+                                CommentLine(
+                                    comment = comment,
+                                    isMine = comment.authorUid == myUid,
+                                    partnerNickname = partnerNickname,
+                                    deleting = deletingCommentId == comment.id,
+                                    onDelete = { onDeleteComment(comment.id) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             if (record.updatedAt > 0 || record.syncState != RecordSyncState.SYNCED) {
                 Spacer(Modifier.height(8.dp))
                 Row(
@@ -691,6 +909,224 @@ private fun RecordCard(
                                     .padding(start = 12.dp, top = 4.dp, bottom = 4.dp, end = 2.dp)
                             )
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 卡片上的轻量回应入口胶囊（表情 / 评论 N）。 */
+@Composable
+private fun ReactionPill(text: String, highlighted: Boolean, onClick: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = if (highlighted) MaterialTheme.colorScheme.primaryContainer
+        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .clickable(onClick = onClick)
+    ) {
+        Text(
+            text = text,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            style = MaterialTheme.typography.labelSmall,
+            color = if (highlighted) MaterialTheme.colorScheme.onPrimaryContainer
+            else MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+/** 一条评论：称呼（着色）+ 正文（比原帖小一号、用次要色，整体更淡）+ 本人可删。 */
+@Composable
+private fun CommentLine(
+    comment: CommentEntity,
+    isMine: Boolean,
+    partnerNickname: String,
+    deleting: Boolean,
+    onDelete: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Top
+    ) {
+        Text(
+            text = if (isMine) "我" else partnerNickname.ifBlank { "TA" },
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = if (isMine) MaterialTheme.colorScheme.primary.copy(alpha = 0.9f)
+            else MaterialTheme.colorScheme.tertiary.copy(alpha = 0.9f),
+            modifier = Modifier.padding(top = 1.dp)
+        )
+        Spacer(Modifier.size(6.dp))
+        Text(
+            text = comment.content,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            lineHeight = 17.sp,
+            modifier = Modifier.weight(1f)
+        )
+        if (isMine) {
+            Text(
+                text = if (deleting) "删除中" else "删除",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.outline,
+                modifier = Modifier
+                    .padding(start = 8.dp, top = 1.dp)
+                    .clickable(enabled = !deleting, onClick = onDelete)
+            )
+        }
+    }
+}
+
+/** 评论底部面板：完整评论列表（≤50 字）+ 输入框，发送后留在面板里看结果。 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CommentSheet(
+    record: RecordEntity,
+    recordMine: Boolean,
+    partnerNickname: String,
+    comments: List<CommentEntity>,
+    myUid: String,
+    draft: String,
+    sending: Boolean,
+    error: String?,
+    deletingId: String?,
+    onDraftChange: (String) -> Unit,
+    onSend: () -> Unit,
+    onDelete: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val textComments = remember(comments) { comments.filter { it.kind == CommentKind.TEXT && !it.deleted && it.content.isNotEmpty() } }
+    ModalBottomSheet(
+        onDismissRequest = { if (!sending) onDismiss() },
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .imePadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 16.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "评论",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                if (textComments.isNotEmpty()) {
+                    Spacer(Modifier.size(6.dp))
+                    Text(
+                        text = textComments.size.toString(),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = buildString {
+                    append(if (recordMine) "我的记录" else partnerNickname.ifBlank { "TA" } + "的记录")
+                    val excerpt = record.content.trim().replace('\n', ' ')
+                    if (excerpt.isNotEmpty()) append(" · ").append(excerpt)
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(12.dp))
+
+            if (textComments.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(92.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "还没有评论",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 280.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(textComments, key = { it.id }) { comment ->
+                        CommentLine(
+                            comment = comment,
+                            isMine = comment.authorUid == myUid,
+                            partnerNickname = partnerNickname,
+                            deleting = deletingId == comment.id,
+                            onDelete = { onDelete(comment.id) }
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (error != null) {
+                    Text(
+                        text = error,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                } else {
+                    Spacer(Modifier.weight(1f))
+                }
+                Text(
+                    text = "${draft.length}/${Reactions.MAX_COMMENT_LEN}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (draft.length >= Reactions.MAX_COMMENT_LEN) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            Row(verticalAlignment = Alignment.Bottom) {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = onDraftChange,
+                    modifier = Modifier.weight(1f),
+                    placeholder = { Text("说点什么…", style = MaterialTheme.typography.bodyMedium) },
+                    maxLines = 3,
+                    enabled = !sending,
+                    shape = RoundedCornerShape(18.dp),
+                    textStyle = MaterialTheme.typography.bodyMedium
+                )
+                Spacer(Modifier.size(8.dp))
+                Button(
+                    onClick = onSend,
+                    enabled = draft.isNotBlank() && !sending,
+                    modifier = Modifier.height(54.dp),
+                    shape = RoundedCornerShape(18.dp)
+                ) {
+                    if (sending) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Text("发送")
                     }
                 }
             }

@@ -14,6 +14,7 @@ import com.eventflow.couple.data.db.AnniversaryEntity
 import com.eventflow.couple.data.db.AnniversaryKind
 import com.eventflow.couple.data.db.BirthdayFor
 import com.eventflow.couple.data.db.CheckinEntity
+import com.eventflow.couple.data.db.CommentEntity
 import com.eventflow.couple.data.db.MemberProfileEntity
 import com.eventflow.couple.data.db.RecordEntity
 import com.eventflow.couple.data.db.RecordSyncState
@@ -22,6 +23,7 @@ import com.eventflow.couple.data.db.WhisperEntity
 import com.eventflow.couple.domain.AnniversaryDateRule
 import com.eventflow.couple.domain.AnniversaryMath
 import com.eventflow.couple.domain.AnniversaryPhase
+import com.eventflow.couple.domain.Reactions
 import com.eventflow.couple.domain.WhisperPresets
 import com.eventflow.couple.sync.ReminderScheduler
 import com.eventflow.couple.widget.TimelineWidgetProvider
@@ -95,7 +97,14 @@ data class TimelineUiState(
     val editMood: String = "",
     val editSaving: Boolean = false,
     val editError: String? = null,
-    val deletingRecordId: String? = null
+    val deletingRecordId: String? = null,
+    // v4.5 帖子轻回应：长按表情（一次只提交一个）+ 评论底部面板
+    val reactingRecordId: String? = null,
+    val deletingCommentId: String? = null,
+    val commentRecordId: String? = null,
+    val commentDraft: String = "",
+    val commentSending: Boolean = false,
+    val commentError: String? = null
 )
 
 data class AnniversaryUiState(
@@ -166,6 +175,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val checkins: StateFlow<List<CheckinEntity>> = repo.checkins
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val comments: StateFlow<List<CommentEntity>> = repo.comments
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     private val _login = MutableStateFlow(LoginUiState())
@@ -527,6 +539,99 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } catch (e: Throwable) {
                 _timeline.value = _timeline.value.copy(sending = false)
+                _events.tryEmit(e.toUserMessage())
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // v4.5 帖子轻回应：长按表情 + 文字评论（仅在线，不排离线草稿）
+    // ---------------------------------------------------------------------
+
+    fun toggleEmoji(record: RecordEntity, emoji: String) {
+        if (record.syncState != RecordSyncState.SYNCED) {
+            _events.tryEmit("这条记录还没同步，稍后再回应")
+            return
+        }
+        if (_timeline.value.reactingRecordId != null) return
+        viewModelScope.launch {
+            _timeline.value = _timeline.value.copy(reactingRecordId = record.id)
+            try {
+                repo.toggleEmoji(record.id, emoji)
+                _timeline.value = _timeline.value.copy(reactingRecordId = null)
+            } catch (e: Throwable) {
+                _timeline.value = _timeline.value.copy(reactingRecordId = null)
+                _events.tryEmit(e.toUserMessage())
+            }
+        }
+    }
+
+    fun openComments(record: RecordEntity) {
+        if (record.syncState != RecordSyncState.SYNCED) {
+            _events.tryEmit("这条记录还没同步，稍后再评论")
+            return
+        }
+        _timeline.value = _timeline.value.copy(
+            commentRecordId = record.id,
+            commentDraft = "",
+            commentError = null
+        )
+    }
+
+    fun closeComments() {
+        if (_timeline.value.commentSending) return
+        _timeline.value = _timeline.value.copy(
+            commentRecordId = null,
+            commentDraft = "",
+            commentError = null
+        )
+    }
+
+    fun updateCommentDraft(value: String) {
+        if (_timeline.value.commentSending) return
+        // 输入即限制在 50 字以内（与服务端上限一致），不让人打完才被拒
+        _timeline.value = _timeline.value.copy(
+            commentDraft = value.take(Reactions.MAX_COMMENT_LEN),
+            commentError = null
+        )
+    }
+
+    fun sendComment() {
+        val state = _timeline.value
+        val recordId = state.commentRecordId ?: return
+        if (state.commentSending) return
+        val content = Reactions.normalizeComment(state.commentDraft)
+        if (!Reactions.canSendComment(content)) {
+            _timeline.value = state.copy(commentError = if (content.isEmpty()) "写点什么再发" else "评论最多 50 字")
+            return
+        }
+        viewModelScope.launch {
+            _timeline.value = _timeline.value.copy(commentSending = true, commentError = null)
+            try {
+                repo.addComment(recordId, content)
+                _timeline.value = _timeline.value.copy(
+                    commentSending = false,
+                    commentDraft = "",
+                    commentError = null
+                )
+            } catch (e: Throwable) {
+                _timeline.value = _timeline.value.copy(
+                    commentSending = false,
+                    commentError = e.toUserMessage()
+                )
+            }
+        }
+    }
+
+    fun deleteComment(id: String) {
+        if (_timeline.value.deletingCommentId != null) return
+        viewModelScope.launch {
+            _timeline.value = _timeline.value.copy(deletingCommentId = id)
+            try {
+                repo.deleteComment(id)
+                _timeline.value = _timeline.value.copy(deletingCommentId = null)
+            } catch (e: Throwable) {
+                _timeline.value = _timeline.value.copy(deletingCommentId = null)
                 _events.tryEmit(e.toUserMessage())
             }
         }

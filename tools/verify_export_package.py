@@ -5,7 +5,7 @@
   python tools/verify_export_package.py <export.zip> [--restore-dir DIR]
 
 校验内容：
-  1. manifest.json / data.json 的 schemaVersion 一致且为 7，app/packageName 正确；
+  1. manifest.json / data.json 的 schemaVersion 一致且为 8，app/packageName 正确；
   2. manifest.files 覆盖且仅覆盖压缩包内除 manifest.json 外的全部文件，字节数与 SHA-256 全部一致；
   3. counts 与 data.json 实际数组长度、软删除数量一致；
   4. id 唯一、成员引用（authorUid/ownerUid/exportedByUid）都在 members 中，
@@ -17,7 +17,9 @@
   8. 已删除悄悄话留痕：导出者自己写的（含已删）可保留正文/图片（locked=false），
      对方写的已删除条目即使曾拆阅也只留 locked=true 空占位；
   9. v4.2 星空点亮 checkins：id 唯一、uid 属于成员、date 为合法 YYYY-MM-DD；
- 10. v4.3 成员形象：gender ∈ {M, F, ""}，heightCm 为 0 或 140..210。
+ 10. v4.3 成员形象：gender ∈ {M, F, ""}，heightCm 为 0 或 140..210；
+ 11. v4.5 轻回应 comments：id 唯一、authorUid 属于成员、recordId 指向已有记录；
+     kind=EMOJI 时 emoji 在白名单且无正文，kind=TEXT 时正文 1..50 字且无 emoji。
 
 --restore-dir DIR 会在另一台设备（电脑）上完整还原：
   写出 data.json、manifest.json、photos/ 原图，并生成 restored.sqlite
@@ -32,8 +34,9 @@ import sqlite3
 import sys
 import zipfile
 
-EXPECTED_SCHEMA = 7
+EXPECTED_SCHEMA = 8
 ANNIVERSARY_KINDS = {"TOGETHER", "BIRTHDAY", "COUNTDOWN", "OTHER"}
+REACTION_EMOJIS = {"❤️", "🥰", "😘", "🤗", "😂", "🥺", "😭", "😍", "👍", "🎉", "🌙", "🍲"}
 PHOTO_KINDS_HINT = ("image/jpeg", "image/png", "image/webp")
 EXPECTED_APP = "时光流"
 EXPECTED_PACKAGE = "com.eventflow.couple"
@@ -112,6 +115,7 @@ def verify(zf: zipfile.ZipFile):
     photos = data.get("photos") or []
     whispers = data.get("whispers") or []
     checkins = data.get("checkins") or []
+    comments = data.get("comments") or []
 
     def expect_count(key, actual):
         if counts.get(key) != actual:
@@ -128,6 +132,8 @@ def verify(zf: zipfile.ZipFile):
     expect_count("whispers", len(whispers))
     expect_count("whispersLocked", sum(1 for w in whispers if w.get("locked")))
     expect_count("checkins", len(checkins))
+    expect_count("comments", len(comments))
+    expect_count("commentsDeleted", sum(1 for c in comments if c.get("deleted")))
 
     photo_by_file = {}
     photo_by_id = {}
@@ -222,6 +228,33 @@ def verify(zf: zipfile.ZipFile):
         if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", cdate):
             fail(f"点亮记录 {cid} 的 date 不合法：{cdate}")
 
+    comment_ids = set()
+    for c in comments:
+        cid = c.get("id")
+        if not cid or cid in comment_ids:
+            fail(f"回应 id 缺失或重复：{cid}")
+        comment_ids.add(cid)
+        if c.get("authorUid") not in member_uids:
+            fail(f"回应 {cid} 的 authorUid 不在成员中")
+        if c.get("recordId") not in record_ids:
+            fail(f"回应 {cid} 指向了不存在的记录：{c.get('recordId')}")
+        ckind = c.get("kind")
+        if ckind not in ("EMOJI", "TEXT"):
+            fail(f"回应 {cid} 的 kind 不合法：{ckind}")
+        if ckind == "EMOJI":
+            if c.get("emoji") not in REACTION_EMOJIS:
+                fail(f"回应 {cid} 的表情不在白名单：{c.get('emoji')}")
+            if (c.get("content") or "") != "":
+                fail(f"表情回应 {cid} 不应带正文")
+        else:
+            ctext = c.get("content") or ""
+            if not ctext or len(ctext) > 50:
+                fail(f"评论 {cid} 正文长度不合法：{len(ctext)}")
+            if (c.get("emoji") or "") != "":
+                fail(f"文字评论 {cid} 不应带 emoji")
+        if c.get("deleted") and c.get("deletedAt") is None:
+            fail(f"已删除回应 {cid} 缺少 deletedAt")
+
     anniv_ids = set()
     for a in anniversaries:
         aid = a.get("id")
@@ -297,6 +330,11 @@ def restore(zf: zipfile.ZipFile, data, manifest, dest):
         CREATE TABLE checkins (
             id TEXT PRIMARY KEY, uid TEXT, date TEXT, created_at INTEGER
         );
+        CREATE TABLE comments (
+            id TEXT PRIMARY KEY, record_id TEXT, author_uid TEXT, kind TEXT,
+            emoji TEXT, content TEXT, created_at INTEGER, updated_at INTEGER,
+            deleted INTEGER, deleted_at INTEGER
+        );
         """
     )
     c = data["couple"]
@@ -344,6 +382,15 @@ def restore(zf: zipfile.ZipFile, data, manifest, dest):
             "INSERT INTO checkins VALUES (?,?,?,?)",
             (c["id"], c.get("uid", ""), c.get("date", ""), c.get("createdAt")),
         )
+    for c in data.get("comments", []):
+        cur.execute(
+            "INSERT INTO comments VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (
+                c["id"], c.get("recordId", ""), c.get("authorUid", ""), c.get("kind", "TEXT"),
+                c.get("emoji", ""), c.get("content", ""), c.get("createdAt"), c.get("updatedAt"),
+                1 if c.get("deleted") else 0, c.get("deletedAt"),
+            ),
+        )
     for p in data["photos"]:
         ext = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}.get(str(p.get("contentType", "")).lower(), "bin")
         safe_id = re.sub(r"[^A-Za-z0-9._-]", "_", str(p["id"]))
@@ -370,14 +417,14 @@ def main():
         print(f"     schemaVersion={manifest['schemaVersion']} exportedAt={exported_at}")
         print(f"     成员 {counts['members']} · 记录 {counts['records']}（有效 {counts['recordsActive']} / 软删 {counts['recordsDeleted']}）")
         print(f"     纪念日 {counts['anniversaries']}（有效 {counts['anniversariesActive']} / 软删 {counts['anniversariesDeleted']}）· 照片 {counts['photos']}")
-        print(f"     悄悄话 {counts['whispers']}（未拆封占位 {counts['whispersLocked']}）· 星空点亮 {counts.get('checkins', 0)}")
+        print(f"     悄悄话 {counts['whispers']}（未拆封占位 {counts['whispersLocked']}）· 星空点亮 {counts.get('checkins', 0)} · 轻回应 {counts.get('comments', 0)}")
         if args.restore_dir:
             db_path = restore(zf, data, manifest, args.restore_dir)
             con = sqlite3.connect(db_path)
             cur = con.cursor()
             tables = {
                 t: cur.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
-                for t in ("couple", "members", "records", "anniversaries", "photos", "whispers", "checkins")
+                for t in ("couple", "members", "records", "anniversaries", "photos", "whispers", "checkins", "comments")
             }
             missing = []
             for row in cur.execute("SELECT package_path FROM photos"):

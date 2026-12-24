@@ -24,7 +24,7 @@ const PHOTO_BODY_BYTES = 3 * 1024 * 1024;
 const PHOTO_MAX_BYTES = 2 * 1024 * 1024;
 // CloudBase COS_URL 签名实际固定 120 秒（maxAge 更大也会被平台钳制为 120s）
 const PHOTO_URL_MAX_AGE = 120;
-const EXPORT_SCHEMA_VERSION = 7;
+const EXPORT_SCHEMA_VERSION = 8;
 // 纪念日类型（M8）：在一起起始日 / 生日 / 约定倒计时 / 其他
 const ANNIVERSARY_KINDS = ['TOGETHER', 'BIRTHDAY', 'COUNTDOWN', 'OTHER'];
 const ANNIVERSARY_BIRTHDAY_FOR = ['SELF', 'PARTNER'];
@@ -35,6 +35,10 @@ const MAX_MEMBERS = 2;
 // M9：悄悄话（密封信）正文上限与资料字段上限
 const WHISPER_MAX_LEN = 300;
 const PARTNER_NICKNAME_MAX = 16;
+// v4.5 帖子轻回应：长按表情白名单（12 个）与评论字数上限（50 字）
+const REACTION_EMOJIS = ['❤️', '🥰', '😘', '🤗', '😂', '🥺', '😭', '😍', '👍', '🎉', '🌙', '🍲'];
+const COMMENT_MAX_LEN = 50;
+const COMMENT_KINDS = ['EMOJI', 'TEXT'];
 
 const app = tcb.init({
   env: ENV_ID,
@@ -546,9 +550,17 @@ async function handleTimelineGet(user, url) {
     .limit(limit)
     .get();
 
+  // v4.5：轻回应（表情 + 评论）随帖子一起下发，只给未删除的
+  const commentDocs = await fetchAllDocs(
+    'comments',
+    { coupleId: membership.coupleId, deleted: false },
+    'createdAt',
+    'asc'
+  );
   return {
     coupleId: membership.coupleId,
     records: res.data || [],
+    comments: commentDocs.map(commentItem),
     serverTime: Date.now(),
   };
 }
@@ -619,6 +631,136 @@ async function handleRecordDelete(user, body) {
     .doc(id)
     .update({ deleted: true, deletedAt: now, updatedAt: now });
   return { id, deleted: true, deletedAt: now };
+}
+
+// ---------------------------------------------------------------------------
+// v4.5 帖子轻回应（comments 集合）：表情 EMOJI + 文字评论 TEXT
+// - EMOJI：一人一帖只有一个（_id = recordId_uid）；点同一个取消（直接移除），点别的直接换
+// - TEXT：客户端 UUID 幂等，1..50 字，发出后不能改，仅作者本人可软删
+// ---------------------------------------------------------------------------
+
+function commentItem(doc) {
+  return {
+    _id: doc._id,
+    coupleId: doc.coupleId,
+    recordId: doc.recordId,
+    authorUid: doc.authorUid,
+    kind: doc.kind === 'EMOJI' ? 'EMOJI' : 'TEXT',
+    emoji: doc.emoji || '',
+    content: doc.kind === 'EMOJI' ? '' : (doc.content || ''),
+    createdAt: doc.createdAt || 0,
+    updatedAt: doc.updatedAt || 0,
+    deleted: Boolean(doc.deleted),
+    deletedAt: doc.deletedAt === undefined ? null : doc.deletedAt,
+  };
+}
+
+function emojiReactionId(recordId, uid) {
+  return `${recordId}_${uid}`;
+}
+
+async function requireActiveRecordInCouple(coupleId, recordId) {
+  const record = await getDocById('records', recordId);
+  if (!record || record.coupleId !== coupleId || record.deleted) {
+    throw new ApiError(404, 'NOT_FOUND', '记录不存在');
+  }
+  return record;
+}
+
+async function handleCommentCreate(user, body) {
+  const membership = await requireMembership(user.uid);
+  const recordId = requireUuid(body.recordId, 'recordId');
+  const kind = body.kind;
+  if (!COMMENT_KINDS.includes(kind)) {
+    throw new ApiError(400, 'INVALID_FIELD', 'kind 不合法');
+  }
+  await requireActiveRecordInCouple(membership.coupleId, recordId);
+  const now = Date.now();
+
+  if (kind === 'EMOJI') {
+    const emoji = typeof body.emoji === 'string' ? body.emoji.trim() : '';
+    if (!REACTION_EMOJIS.includes(emoji)) {
+      throw new ApiError(400, 'INVALID_EMOJI', '不支持的表情');
+    }
+    const id = emojiReactionId(recordId, user.uid);
+    const existing = await getDocById('comments', id);
+    if (existing && existing.coupleId !== membership.coupleId) {
+      throw new ApiError(409, 'REACTION_CONFLICT', '回应冲突，请重试');
+    }
+    if (existing && !existing.deleted && existing.emoji === emoji) {
+      await db.collection('comments').doc(id).remove();
+      return { action: 'removed', recordId, emoji };
+    }
+    const doc = {
+      coupleId: membership.coupleId,
+      recordId,
+      authorUid: user.uid,
+      kind: 'EMOJI',
+      emoji,
+      content: '',
+      createdAt: existing && existing.createdAt ? existing.createdAt : now,
+      updatedAt: now,
+      deleted: false,
+      deletedAt: null,
+    };
+    await db.collection('comments').doc(id).set(doc);
+    return {
+      action: existing && !existing.deleted ? 'switched' : 'added',
+      comment: commentItem(Object.assign({ _id: id }, doc)),
+    };
+  }
+
+  // TEXT 评论：同 id 重试幂等返回已有记录
+  const id = requireUuid(body.id, 'id');
+  const content = requireText(body.content, 'content', COMMENT_MAX_LEN);
+  const existing = await getDocById('comments', id);
+  if (existing) {
+    if (existing.coupleId !== membership.coupleId || existing.authorUid !== user.uid) {
+      throw new ApiError(409, 'COMMENT_CONFLICT', '评论标识冲突，请重试');
+    }
+    if (existing.deleted) {
+      throw new ApiError(409, 'COMMENT_DELETED', '评论已删除');
+    }
+    return { comment: commentItem(existing) };
+  }
+  const doc = {
+    coupleId: membership.coupleId,
+    recordId,
+    authorUid: user.uid,
+    kind: 'TEXT',
+    emoji: '',
+    content,
+    createdAt: now,
+    updatedAt: now,
+    deleted: false,
+    deletedAt: null,
+  };
+  await db.collection('comments').doc(id).set(doc);
+  return { comment: commentItem(Object.assign({ _id: id }, doc)) };
+}
+
+async function handleCommentDelete(user, body) {
+  const membership = await requireMembership(user.uid);
+  const rawId = typeof body.id === 'string' ? body.id.trim() : '';
+  if (!rawId || rawId.length > 120) {
+    throw new ApiError(400, 'INVALID_ID', 'id 不合法');
+  }
+  const existing = await getDocById('comments', rawId);
+  if (!existing || existing.coupleId !== membership.coupleId) {
+    throw new ApiError(404, 'NOT_FOUND', '评论不存在');
+  }
+  if (existing.authorUid !== user.uid) {
+    throw new ApiError(403, 'FORBIDDEN', '只能删除自己的评论');
+  }
+  if (existing.deleted) {
+    return { id: rawId, deleted: true, alreadyDeleted: true };
+  }
+  const now = Date.now();
+  await db
+    .collection('comments')
+    .doc(rawId)
+    .update({ deleted: true, deletedAt: now, updatedAt: now });
+  return { id: rawId, deleted: true, deletedAt: now };
 }
 
 async function handleAnniversariesGet(user) {
@@ -1219,13 +1361,14 @@ async function handleExport(user) {
   const membership = await requireMembership(user.uid);
   const coupleId = membership.coupleId;
   const couple = await getDocById('couples', coupleId);
-  const [members, records, anniversaries, photos, whispers, checkins] = await Promise.all([
+  const [members, records, anniversaries, photos, whispers, checkins, comments] = await Promise.all([
     fetchAllDocs('members', { coupleId }, 'joinedAt', 'asc'),
     fetchAllDocs('records', { coupleId }, 'createdAt', 'asc'),
     fetchAllDocs('anniversaries', { coupleId }, 'date', 'asc'),
     fetchAllDocs('photos', { coupleId }, 'createdAt', 'asc'),
     fetchAllDocs('whispers', { coupleId }, 'createdAt', 'asc'),
     fetchAllDocs('checkins', { coupleId }, 'date', 'asc'),
+    fetchAllDocs('comments', { coupleId }, 'createdAt', 'asc'),
   ]);
   const now = Date.now();
   const recordItems = records.map((r) => ({
@@ -1288,6 +1431,18 @@ async function handleExport(user) {
     };
   });
   const checkinItems = checkins.map((c) => checkinItem(c));
+  const commentItems = comments.map((c) => ({
+    id: c._id,
+    recordId: c.recordId || '',
+    authorUid: c.authorUid || '',
+    kind: c.kind === 'EMOJI' ? 'EMOJI' : 'TEXT',
+    emoji: c.emoji || '',
+    content: c.kind === 'EMOJI' ? '' : (c.content || ''),
+    createdAt: c.createdAt || 0,
+    updatedAt: c.updatedAt || 0,
+    deleted: Boolean(c.deleted),
+    deletedAt: c.deletedAt === undefined ? null : c.deletedAt,
+  }));
   return {
     schemaVersion: EXPORT_SCHEMA_VERSION,
     app: { name: '时光流', packageName: 'com.eventflow.couple' },
@@ -1309,6 +1464,7 @@ async function handleExport(user) {
     photos: photoItems,
     whispers: whisperItems,
     checkins: checkinItems,
+    comments: commentItems,
     counts: {
       members: members.length,
       records: recordItems.length,
@@ -1321,6 +1477,8 @@ async function handleExport(user) {
       whispers: whisperItems.length,
       whispersLocked: whisperItems.filter((w) => w.locked).length,
       checkins: checkinItems.length,
+      comments: commentItems.length,
+      commentsDeleted: commentItems.filter((c) => c.deleted).length,
     },
   };
 }
@@ -1337,6 +1495,8 @@ const ROUTES = [
   { method: 'GET', path: '/timeline', handler: ({ user, url }) => handleTimelineGet(user, url) },
   { method: 'POST', path: '/records', handler: ({ user, body }) => handleRecordUpsert(user, body) },
   { method: 'POST', path: '/records/delete', handler: ({ user, body }) => handleRecordDelete(user, body) },
+  { method: 'POST', path: '/comments', handler: ({ user, body }) => handleCommentCreate(user, body) },
+  { method: 'POST', path: '/comments/delete', handler: ({ user, body }) => handleCommentDelete(user, body) },
   { method: 'GET', path: '/anniversaries', handler: ({ user }) => handleAnniversariesGet(user) },
   { method: 'POST', path: '/anniversaries', handler: ({ user, body }) => handleAnniversaryUpsert(user, body) },
   { method: 'POST', path: '/anniversaries/delete', handler: ({ user, body }) => handleAnniversaryDelete(user, body) },

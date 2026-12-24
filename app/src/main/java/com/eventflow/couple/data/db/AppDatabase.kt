@@ -14,9 +14,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         AnniversaryEntity::class,
         MemberProfileEntity::class,
         WhisperEntity::class,
-        CheckinEntity::class
+        CheckinEntity::class,
+        CommentEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -130,9 +131,36 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** v8（v4.5）：新增帖子轻回应表 comments（长按表情 + 评论）。 */
+        private val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `comments` (
+                        `id` TEXT NOT NULL,
+                        `coupleId` TEXT NOT NULL,
+                        `recordId` TEXT NOT NULL,
+                        `authorUid` TEXT NOT NULL,
+                        `kind` TEXT NOT NULL,
+                        `emoji` TEXT NOT NULL,
+                        `content` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        `deleted` INTEGER NOT NULL,
+                        `deletedAt` INTEGER,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun build(context: Context): AppDatabase =
             Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, "eventflow.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                .addMigrations(
+                    MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4,
+                    MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8
+                )
                 .build()
     }
 }

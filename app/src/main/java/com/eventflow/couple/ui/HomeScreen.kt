@@ -52,6 +52,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.eventflow.couple.R
 import com.eventflow.couple.data.db.AnniversaryEntity
 import com.eventflow.couple.data.db.CheckinEntity
+import com.eventflow.couple.data.db.CommentEntity
 import com.eventflow.couple.data.db.MemberProfileEntity
 import com.eventflow.couple.data.db.RecordEntity
 import com.eventflow.couple.data.db.SessionEntity
@@ -70,6 +71,7 @@ import kotlinx.coroutines.launch
 fun HomeScreen(
     session: SessionEntity,
     records: List<RecordEntity>,
+    comments: List<CommentEntity>,
     anniversaries: List<AnniversaryEntity>,
     profiles: List<MemberProfileEntity>,
     whispers: List<WhisperEntity>,
@@ -125,7 +127,13 @@ fun HomeScreen(
     onUpdateEditMood: (String) -> Unit,
     onSaveEditRecord: () -> Unit,
     onCancelEditRecord: () -> Unit,
-    onDeleteRecord: (String) -> Unit
+    onDeleteRecord: (String) -> Unit,
+    onToggleEmoji: (RecordEntity, String) -> Unit,
+    onOpenComments: (RecordEntity) -> Unit,
+    onCommentDraftChange: (String) -> Unit,
+    onSendComment: () -> Unit,
+    onCloseComments: () -> Unit,
+    onDeleteComment: (String) -> Unit
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -291,6 +299,7 @@ fun HomeScreen(
                         session = session,
                         records = records,
                         profiles = profiles,
+                        comments = comments,
                         partnerNickname = session.partnerNickname,
                         state = timeline,
                         pendingCount = pendingCount,
@@ -309,7 +318,13 @@ fun HomeScreen(
                         onUpdateEditMood = onUpdateEditMood,
                         onSaveEditRecord = onSaveEditRecord,
                         onCancelEditRecord = onCancelEditRecord,
-                        onDeleteRecord = onDeleteRecord
+                        onDeleteRecord = onDeleteRecord,
+                        onToggleEmoji = onToggleEmoji,
+                        onOpenComments = onOpenComments,
+                        onCommentDraftChange = onCommentDraftChange,
+                        onSendComment = onSendComment,
+                        onCloseComments = onCloseComments,
+                        onDeleteComment = onDeleteComment
                     )
                     1 -> AnniversaryScreen(
                         session = session,

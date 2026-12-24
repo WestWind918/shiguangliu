@@ -134,6 +134,7 @@ private fun AppRoot(
             val pair by vm.pair.collectAsStateWithLifecycle()
             val timeline by vm.timeline.collectAsStateWithLifecycle()
             val records by vm.records.collectAsStateWithLifecycle()
+            val comments by vm.comments.collectAsStateWithLifecycle()
             val memberCount = remember(session.memberUids) {
                 session.memberUids.split(',').count { it.isNotBlank() }
             }
@@ -171,6 +172,7 @@ private fun AppRoot(
                 HomeScreen(
                     session = session,
                     records = records,
+                    comments = comments,
                     anniversaries = anniversaries,
                     profiles = profiles,
                     whispers = whispers,
@@ -201,6 +203,12 @@ private fun AppRoot(
                     onSaveEditRecord = vm::saveEditRecord,
                     onCancelEditRecord = vm::cancelEditRecord,
                     onDeleteRecord = vm::deleteRecord,
+                    onToggleEmoji = vm::toggleEmoji,
+                    onOpenComments = vm::openComments,
+                    onCommentDraftChange = vm::updateCommentDraft,
+                    onSendComment = vm::sendComment,
+                    onCloseComments = vm::closeComments,
+                    onDeleteComment = vm::deleteComment,
                     onOpenAnniversaryForm = vm::openAnniversaryForm,
                     onCloseAnniversaryForm = vm::closeAnniversaryForm,
                     onAnniversaryTitleChange = vm::updateAnniversaryTitle,

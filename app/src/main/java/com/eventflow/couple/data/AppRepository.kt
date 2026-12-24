@@ -3,6 +3,7 @@ package com.eventflow.couple.data
 import com.eventflow.couple.data.db.AnniversaryEntity
 import com.eventflow.couple.data.db.AppDatabase
 import com.eventflow.couple.data.db.CheckinEntity
+import com.eventflow.couple.data.db.CommentEntity
 import com.eventflow.couple.data.db.MemberProfileEntity
 import com.eventflow.couple.data.db.RecordEntity
 import com.eventflow.couple.data.db.SessionEntity
@@ -32,6 +33,7 @@ class AppRepository(
     val memberProfiles: Flow<List<MemberProfileEntity>> = dao.observeMemberProfiles()
     val whispers: Flow<List<WhisperEntity>> = dao.observeWhispers()
     val checkins: Flow<List<CheckinEntity>> = dao.observeCheckins()
+    val comments: Flow<List<CommentEntity>> = dao.observeComments()
 
     suspend fun sendEmailCode(email: String): String = auth.sendEmailCode(email)
 
@@ -59,6 +61,13 @@ class AppRepository(
         sync.updateRecord(record, content, mood)
 
     suspend fun deleteRecord(id: String) = sync.deleteRecord(id)
+
+    // v4.5 帖子轻回应（长按表情 / 评论，仅在线）
+    suspend fun toggleEmoji(recordId: String, emoji: String): String = sync.toggleEmoji(recordId, emoji)
+
+    suspend fun addComment(recordId: String, content: String): CommentEntity = sync.addComment(recordId, content)
+
+    suspend fun deleteComment(id: String) = sync.deleteComment(id)
 
     suspend fun uploadPhoto(jpegBytes: ByteArray, onRetry: () -> Unit = {}): String =
         sync.uploadPhoto(jpegBytes, onRetry)

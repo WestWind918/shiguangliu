@@ -43,9 +43,9 @@
 - 修改/删除记录、拉取对方更新需要联网（手动下拉刷新）。
 - 需要改变此口径时，先停下询问用户；`syncState` 字段保留 `LOCAL_ONLY / PENDING / SYNCED / FAILED`。
 
-## 数据模型（仅这 7 个集合）
+## 数据模型（仅这 8 个集合）
 
-`couples` / `members` / `invites` / `records` / `anniversaries` / `whispers` / `checkins`。
+`couples` / `members` / `invites` / `records` / `anniversaries` / `whispers` / `checkins` / `comments`。
 
 - 时间存 UTC 毫秒；`_id` 为客户端 UUID（records/anniversaries）或服务端生成；软删除 `deleted: true` + `deletedAt`。
 - `records`、`anniversaries` 追加式、只允许作者本人改删（服务端校验 `authorUid/ownerUid == 当前 uid`），另一方只读；纪念日创建者拥有。
@@ -59,6 +59,13 @@
 - 小人造型（v4.3.5）：无脖子（悬浮头部，头与躯干间留 0.018h 空隙）、无脚/鞋；腿长 0.304h、躯干 0.388h（总高不变，可见腿长≈躯干的 2/3）、头半径 0.145h，圆头直接落地；其余配色/裙/高光沿用 v4.3.1。**小人形象弹窗不要加解释性小字（尤其不要提示身高差不足/摸头条件）**。
 - 悄悄话自定义解锁时间（v4.3.5）：不再让用户手输日期/时间，使用 `WhisperDatePickerDialog`（今天及以后的日期）与 `WhisperTimePickerDialog`（24h），仍写入 `customDate`(yyyy-MM-dd)/`customTime`(H:mm)；切到「自定义」时 VM 预填明天 21:00。
 - v4.2 星空点亮 `checkins`：`_id = uid + "_" + date`（YYYY-MM-DD 本地日期），字段 `coupleId / uid / date / createdAt`；每人每天最多一条，`POST /api/checkins {date}` 幂等（服务端只接受北京日期 ±1 天内的「今天」，超出 400 `CHECKIN_DATE_OUT_OF_RANGE`），`GET /api/checkins` 返回本空间全部记录；同一天两人都有记录 = 同框（双星）；无删除接口、断签不清零。导出 schema 6 带 `checkins[]` 与 `counts.checkins`（校验脚本同步还原 `checkins` 表）；Room v6 新增 `checkins` 表，登出/换号清理。
+- v4.5 帖子轻回应 `comments`（第 8 个集合）：一条帖子下有两种「回应」，都由对方或自己写、不代表记录本身。
+  - 公共字段：`_id`, `coupleId`, `recordId`, `authorUid`, `kind`(`EMOJI`/`TEXT`), `emoji`, `content`, `createdAt`, `updatedAt`, `deleted`, `deletedAt`。帖子必须属于本空间且未删除。
+  - `EMOJI`：**一人一帖只有一个**，`_id = recordId + "_" + uid`；表情只用白名单 12 个（`domain/Reactions.EMOJIS` = 服务端 `REACTION_EMOJIS`：❤️ 🥰 😘 🤗 😂 🥺 😭 😍 👍 🎉 🌙 🍲，改名单两边同步）；`POST /api/comments {recordId, kind:"EMOJI", emoji}`：再点同一个 = 取消（直接移除该文档，不留痕），点别的 = 直接换，返回 `action: added/switched/removed`。
+  - `TEXT`：客户端 UUID 幂等、**1..50 字**（服务端 `COMMENT_MAX_LEN=50`，`requireText`），发出后**不能编辑**，只能作者本人软删（`POST /api/comments/delete`）；`GET /api/timeline` 一并返回本空间未删除的 `comments[]`，Room v8 新表 `comments` 在 `refreshTimeline` 同一事务里 `clearComments + upsertComments`；登出/换号清空。
+  - 走在线写入、不入离线草稿队列；未同步草稿记录禁止回应/评论；不做推送、红点、未读数、评论配图。
+  - UI（`TimelineScreen`）：卡片下方一行——左=已有表情汇总胶囊（我点过的用 `primaryContainer` 高亮，点胶囊直接切/取消），右=「☺ 表情」「评论 N」两个胶囊入口；长按整张卡片或点「☺ 表情」展开 6×2 表情条（42dp 圆形热区，选中高亮，点选即提交并收起）；评论摘录在卡片内最多 3 条（>3 时显示「查看全部 N 条评论」并只展示最近 2 条）；评论底部面板（`ModalBottomSheet`）展示完整列表 + 输入框 + `x/50` 计数 + 发送按钮。**评论文字必须比正文更淡更小**：正文 `bodyLarge/onSurface`，评论 `bodySmall/onSurfaceVariant`，称呼用 `labelSmall SemiBold` 本人 primary / 对方 tertiary。
+  - 导出升 `schemaVersion = 8`（`comments[]` 含软删墓碑，`counts.comments / commentsDeleted`）；`verify_export_package.py` 校验 kind/emoji 白名单/50 字/recordId 存在并还原 `comments` 表。
 - M9 悄悄话 `whispers`：`_id`(UUID), `coupleId`, `authorUid`, `recipientUid`(服务端按空间成员推导，不信客户端), `content`(≤300 字), `photoFileId`(≤1 张), `unlockAt`(毫秒，必须 > 创建时刻), `openedAt`, `createdAt`, `updatedAt`, `deleted`, `deletedAt`。**未拆封前服务端绝不下发正文/图片**（`GET /whispers` 对收件人未拆封条目只回 `locked=true, content="", photoFileId=""`，本地 Room 也不存）；`POST /whispers/open` 校验调用者是 recipient、`now >= unlockAt`、未删后才返回正文/图片并写 `openedAt`；写后不可编辑，仅作者可软删，且**必须在收件人未拆封前**（`openedAt` 为空；已拆阅后 `POST /whispers/delete` 返回 409 `WHISPER_OPENED`，作者卡显示「已拆阅，不能删除」且无删除按钮）。**删除留痕（v2.8）**：删除后记录不消失——`GET /whispers` 返回已删条目，本地 `observeWhispers()` 不过滤 `deleted`；作者侧保留原文/图片（`locked=false`）并显示「已删除」、无删除按钮；收件人侧只显示「发送了一条悄悄话」+「已删除」占位（服务端 `locked=true, content="", photoFileId=""`，即使删前已拆阅也要在刷新后清空本地正文/图片）；已删条目不可再拆/再删；悄悄话入口红心角标不计已删未拆条目；不做通知、不做离线草稿。
 
 ## 鉴权与登录
@@ -70,7 +77,7 @@
 
 ## 接口范围（首版）
 
-`POST /api/session/bootstrap`、`POST /api/couple/create`、`POST /api/invite/create`、`POST /api/invite/redeem`、`GET /api/timeline`、`POST /api/records`、`POST /api/records/delete`、`GET/POST /api/anniversaries`、`POST /api/anniversaries/delete`、`POST /api/photos/download-urls`、`POST /api/photos/upload`、`POST /api/profile`、`GET/POST /api/whispers`、`POST /api/whispers/open`、`POST /api/whispers/delete`、`GET/POST /api/checkins`、`GET /api/export`。
+`POST /api/session/bootstrap`、`POST /api/couple/create`、`POST /api/invite/create`、`POST /api/invite/redeem`、`GET /api/timeline`、`POST /api/records`、`POST /api/records/delete`、`GET/POST /api/anniversaries`、`POST /api/anniversaries/delete`、`POST /api/photos/download-urls`、`POST /api/photos/upload`、`POST /api/profile`、`GET/POST /api/whispers`、`POST /api/whispers/open`、`POST /api/whispers/delete`、`GET/POST /api/checkins`、`POST /api/comments`、`POST /api/comments/delete`、`GET /api/export`。
 超出范围的新接口先和用户确认。
 
 ## 安全
@@ -102,6 +109,7 @@
 - v4.3.1（0.5.1，versionCode 7）：同框当天默认常驻牵手 + 美术打磨（A 字裙/鞋/暖光/爱心闪光）；vivo 单机验收（另一台被带走）。后续只用留机继续开发。
 - v4.3.5 / v4.3.6（0.5.4，versionCode 10）：全应用小字精简、悄悄话自定义解锁改日历/时间选择器、纸片小人比例按「可见腿长 ≈ 躯干 2/3」修正（躯干 0.388h、腿 0.304h，总高不变）；2026-12-17 22:54 双机（vivo 10AE9Q037T000GZ、iQOO 10AF932EL900AHM）`adb install -r` 覆盖安装成功（保留登录）。
 - v4.3.7（0.5.5，versionCode 11）：悄悄话信封红心改为「点进查看一次即消失」（本地 `UiPrefs` 记录已看来信 id，不等拆封）；构建通过，APK 已放项目根 `shiguangliu-0.5.5.apk`，未确认安装到手机。
+- v4.5（0.5.7，versionCode 13）：时间线帖子轻回应——长按表情（12 个白名单，一人一帖一个、点同取消点别换）+ 评论（≤50 字、发出不可改仅作者可删）；新集合 `comments`、接口 `POST /api/comments` 与 `/api/comments/delete`、`GET /api/timeline` 附 `comments[]`；Room v8 迁移新表 `comments`；导出 schema 8；云函数已部署、`comments` 集合已探测建好；72 条单测通过；Android 侧时间线 UI 重做（表情条/评论摘录/底部面板）。
 - v4.4（0.5.6，versionCode 12）：照片上传抗并发拥堵——客户端 `SyncManager.uploadPhoto` 加 `Mutex` 单客户端串行上传；`domain/UploadRetry` 对超时/IO 异常与 HTTP 408·429·5xx 做 4 次指数退避（0.8s→1.6s→3.2s+0~300ms 抖动，同 uploadId 幂等），业务 4xx 不重试；重试时时间线/头像背景/悄悄话三处上传文案显示「网络拥挤，重试中…」并发一次提示；`ImageCompressor` 收紧到最长边 1280px、目标 ≤1MB（裁剪预览仍 1600px）；单测 69 条全过。
 
 ## 图片查看与日期选择（v4.1）

@@ -136,6 +136,32 @@ data class CheckinEntity(
     val createdAt: Long
 )
 
+/** 轻回应类型（v4.5）：长按表情 EMOJI / 文字评论 TEXT。 */
+object CommentKind {
+    const val EMOJI = "EMOJI"
+    const val TEXT = "TEXT"
+}
+
+/**
+ * 帖子的轻回应（v4.5）：
+ * - EMOJI：一人一帖只有一个（id = recordId_uid），点同一个取消、点别的直接换；
+ * - TEXT：评论 ≤50 字，仅作者本人可删（软删除，服务端留痕；本地查询只展示未删的）。
+ */
+@Entity(tableName = "comments")
+data class CommentEntity(
+    @PrimaryKey val id: String,
+    val coupleId: String,
+    val recordId: String,
+    val authorUid: String,
+    val kind: String = CommentKind.TEXT,
+    val emoji: String = "",
+    val content: String = "",
+    val createdAt: Long,
+    val updatedAt: Long,
+    val deleted: Boolean = false,
+    val deletedAt: Long? = null
+)
+
 /**
  * 悄悄话（M9）：收件人未拆封时 locked=true 且 content 为空（服务端不下发正文/图片）；
  * openedAt 非空表示收件人已拆封（opened=true）。

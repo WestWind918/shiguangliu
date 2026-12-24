@@ -105,4 +105,20 @@ interface AppDao {
 
     @Query("DELETE FROM checkins")
     suspend fun clearCheckins()
+
+    // v4.5 帖子轻回应（表情 + 评论）
+    @Query("SELECT * FROM comments WHERE deleted = 0 ORDER BY createdAt ASC LIMIT 2000")
+    fun observeComments(): Flow<List<CommentEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertComments(items: List<CommentEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertComment(item: CommentEntity)
+
+    @Query("DELETE FROM comments")
+    suspend fun clearComments()
+
+    @Query("DELETE FROM comments WHERE id = :id")
+    suspend fun deleteComment(id: String)
 }

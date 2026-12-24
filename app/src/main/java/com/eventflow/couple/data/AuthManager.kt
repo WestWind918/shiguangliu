@@ -47,6 +47,7 @@ class AuthManager(
         dao.clearRecords()
         dao.clearAnniversaries()
         dao.clearCheckins()
+        dao.clearComments()
         dao.upsertSession(
             SessionEntity(uid = tokens.sub, email = email, bootstrapped = false)
         )
@@ -129,6 +130,7 @@ class AuthManager(
         dao.clearMemberProfiles()
         dao.clearWhispers()
         dao.clearCheckins()
+        dao.clearComments()
     }
 
     suspend fun logout() {
